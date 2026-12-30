@@ -41,11 +41,10 @@ data/uploads/
 data/settings.json
 data/.sessions.json
 
-# Learnings (personal preferences and memory — use learnings.defaults.md for tracked defaults)
+# Learnings (personal preferences and memory)
 learnings.md
 
 .vercel/
-.agent-native/
 data/*.lock
 # Local orchestration and review artifacts
 .treehouse/

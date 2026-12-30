@@ -1,17 +1,8 @@
 # Changelog
 
-All notable user-facing changes to this app are documented here.
+## [0.1.0]
 
-## 2026-09-25
-
-### Added
-
-- [Gemini 3.8 Flash is available in the Google model picker.](./changelog/2026-09-25-gemini-3-8-flash-model.md)
-
-## 2026-08-27
-
-### Fixed
-
-- Chat includes the runtime packages needed for provider keys after deployment.
-
-For the full list of updates, see the [changelog folder](./changelog/).
+- Migrated UI Spec Studio from `@agent-native/*` to a standalone Pi Roam v1 plugin (`studio.ui-spec`).
+- Preserved YAML 2.0/2.1 schema validation, structured editor, BPMN 2.0 and Mermaid previews, wireframe rendering, generated lists, immutable version history, element-level reviews, and source-backed AI proposals.
+- Replaced Postgres/Drizzle/action routes with Pi Roam Things storage (`SpecKind`) and role-based permissions (`read`, `propose`, `review`, and human-only `edit`).
+- Replaced `@agent-native` chat tool bindings with switchable `SpecToolsKind` worker tools and `@`-mention expansion.
