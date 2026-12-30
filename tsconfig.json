@@ -1,31 +1,4 @@
 {
-  "extends": "@agent-native/core/tsconfig.base.json",
-  "compilerOptions": {
-    "ignoreDeprecations": "6.0",
-    "rootDirs": [
-      ".",
-      "./.react-router/types"
-    ],
-    "paths": {
-      "*": [
-        "./*"
-      ],
-      "@/*": [
-        "./app/*"
-      ],
-      "@shared/*": [
-        "./shared/*"
-      ]
-    }
-  },
-  "include": [
-    "app/**/*",
-    "server/**/*",
-    "shared/**/*",
-    "scripts/**/*",
-    "vite.config.ts",
-    "react-router.config.ts",
-    ".react-router/types/**/*",
-    ".generated/**/*"
-  ]
+	"extends": "@earendil-works/pi-roam/tsconfig.plugin.json",
+	"include": ["*.ts", "*.tsx", "shared/**/*.ts", "ui/**/*.ts", "ui/**/*.tsx", "test/**/*"]
 }

@@ -1,35 +1,42 @@
 # UI Spec Studio
 
-UI Spec Studio is an Agent-Native workspace for drafting structured UI specifications, previewing flows and wireframes, and reviewing proposed changes. The application UI is primarily in Japanese.
+UI Spec Studio is a Pi Roam plugin for authoring, validating, visualizing, versioning, and reviewing structured UI specifications (YAML 2.0/2.1) together with AI agents. Each specification lives as a `studio.ui-spec.spec` Thing inside a Place or Session, with a three-mode interface: structured/YAML editor, source-backed AI proposals, and immutable version-bound element reviews.
 
-The public landing page is `/`. Sign in to create a project at `/projects`. A project conversation can draft a specification proposal; a person reviews and applies it at `/spec-proposals` before editing the saved specification at `/spec`. The format and review contract are in [docs/spec-format.md](docs/spec-format.md).
+## Install
 
-## Local development
-
-Requirements: Node.js 22.22 or later and pnpm 12.6.0 (declared in `package.json`).
+Requirements: Node `>=26.15.1` and Pi Roam (`@earendil-works/pi-roam`).
 
 ```sh
-npm install --global --ignore-scripts pnpm@12.6.0
-pnpm install --frozen-lockfile
-cp .env.example .env
-# For local development only, set AUTH_DISABLED=true in .env.
-pnpm dev
+npm install --ignore-scripts
+pi-roam plugin check .
+pi-roam plugin install /path/to/ui-spec-studio
 ```
 
-Local development uses PGlite under `data/pglite` when `DATABASE_URL` is unset. The `data/` directory and `.env` are ignored. Never put real specifications, reference attachments, conversations, or credentials in the repository, including tests and screenshots.
+## Permissions
 
-Run the local checks with:
+| Tick | Minimum Role | Audience | Capabilities |
+| --- | --- | --- | --- |
+| Read | Viewer | People & Agents | Read YAML, validate, render wireframes and BPMN/Mermaid flows, inspect versions, diffs, and proposals |
+| Propose changes | Participant | People & Agents | Create initial 2.0 bootstrap and source-backed change proposals |
+| Review | Participant | People & Agents | Record whole-document and version-bound element reviews |
+| Edit and approve proposals | Editor | People only (`for: "people"`) | Save canonical YAML, run structured edits, migrate 2.0 to 2.1, approve or reject AI proposals |
+
+## Agent Tools
+
+All agent tools are gated by the `UI Spec tools` (`studio.ui-spec.tools`) setting in each Place:
+
+- `make`: create a UI Spec Thing in the current session or a workspace
+- `load`, `validate`, `render_wireframe`, `render_flow`
+- `versions`, `proposal_preview`, `bootstrap`, `proposal_create`, `proposals`, `review`
+
+Agents cannot directly mutate canonical YAML or approve their own proposals; human editors apply or reject proposals inside the **AI 仕様案** tab.
+Note: Pi Roam v1 does not expose transcript message bodies to plugins, so proposal `sources` record cited session/file references and quoted excerpts as author-attributed evidence (`evidenceVerified: false`).
+
+## Development
 
 ```sh
-pnpm typecheck
-pnpm exec vitest run --maxWorkers=1 --hookTimeout=30000
-pnpm agent-native:doctor
+npm run format
+npm run check
+npm test
+npm run test:page
 ```
-
-The production build and production configuration checks are deferred until deployment settings are ready. This repository has no automatic deployment workflow. See [DEVELOPING.md](DEVELOPING.md) for the local verification policy.
-
-## Contributing and security
-
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before sending a change. Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
-
-There is currently no project-wide license grant in this repository. Public visibility does not imply permission to reuse its code or bundled assets. Existing upstream notices and attribution must be preserved; licensing will be clarified by the maintainer before broader reuse.
