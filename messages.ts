@@ -9,6 +9,7 @@ export const messages = uiSpecPlugin.messages({
 		tickRead: "Read",
 		tickPropose: "Propose changes",
 		tickReview: "Review",
+		tickAudit: "Request AI gap audits",
 		tickEdit: "Edit and approve proposals",
 		toolsTitle: "UI Spec tools",
 		toolsNote:
@@ -25,6 +26,9 @@ export const messages = uiSpecPlugin.messages({
 		toolProposalCreate: "Draft source-backed change proposals",
 		toolProposals: "List and inspect proposals",
 		toolReview: "Record document and element reviews",
+		toolCoverage: "Analyze specification coverage and domain signals",
+		toolFindings: "List, report, and update gap/omission findings",
+		toolDecisions: "List and propose structured specification decisions",
 		tooLarge: "The YAML specification exceeds the 500 KB limit.",
 	},
 });

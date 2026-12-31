@@ -1,7 +1,7 @@
 {
 	"name": "studio-ui-spec",
 	"version": "0.1.0",
-	"description": "Structured UI specifications, wireframes, BPMN and Mermaid flows, versioned reviews, and source-backed AI proposals.",
+	"description": "Structured UI specifications, wireframes, BPMN and Mermaid flows, versioned reviews, multi-perspective AI gap audits, decision logs, and source-backed proposals.",
 	"keywords": [
 		"pi-roam-plugin"
 	],
