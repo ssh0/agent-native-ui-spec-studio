@@ -63,6 +63,10 @@ it("creates a spec, previews diff, bootstraps an initial proposal, and expands m
 						`try { void tools.studio__ui_spec__spec__decideTopic; } catch { decideTopicBlocked = true; }\n` +
 						`let requestAuditBlocked = false;\n` +
 						`try { void tools.studio__ui_spec__spec__requestAudit; } catch { requestAuditBlocked = true; }\n` +
+						`let requestContextMiningBlocked = false;\n` +
+						`try { void tools.studio__ui_spec__spec__requestContextMining; } catch { requestContextMiningBlocked = true; }\n` +
+						`let driftToolRemoved = false;\n` +
+						`try { void tools.studio__ui_spec__spec__drift; } catch { driftToolRemoved = true; }\n` +
 						`const coverage = await tools.studio__ui_spec__spec__coverage({ spec, yaml });\n` +
 						`const reported = await tools.studio__ui_spec__spec__findings({\n` +
 						`  spec,\n` +
@@ -90,7 +94,8 @@ it("creates a spec, previews diff, bootstraps an initial proposal, and expands m
 						`  targetKeys: ["spec:root"],\n` +
 						`  relatedFindingIds: reported.added.map(f => f.id)\n` +
 						`});\n` +
-						`return { spec, status: created.status, canonicalYaml: loaded.doc.yaml, proposalCount: loaded.proposals.length, directEditBlocked, decideTopicBlocked, requestAuditBlocked, lensCount: coverage.auditLenses.length, findingCount: reported.added.length, decisionId: decision.id, decisionStatus: decision.status };`,
+						`const canvasBoard = await tools.studio__ui_spec__spec__canvas({ spec, action: "export", mode: "decisions" });\n` +
+						`return { spec, status: created.status, canonicalYaml: loaded.doc.yaml, proposalCount: loaded.proposals.length, directEditBlocked, decideTopicBlocked, requestAuditBlocked, requestContextMiningBlocked, driftToolRemoved, lensCount: coverage.auditLenses.length, findingCount: reported.added.length, decisionId: decision.id, decisionStatus: decision.status, canvasItemCount: canvasBoard.itemCount };`,
 				}),
 			],
 			{ stopReason: "toolUse" },
@@ -110,10 +115,13 @@ it("creates a spec, previews diff, bootstraps an initial proposal, and expands m
 		directEditBlocked: boolean;
 		decideTopicBlocked: boolean;
 		requestAuditBlocked: boolean;
+		requestContextMiningBlocked: boolean;
+		driftToolRemoved: boolean;
 		lensCount: number;
 		findingCount: number;
 		decisionId: string;
 		decisionStatus: string;
+		canvasItemCount: number;
 	};
 	assert.equal(parsed.status, "proposed");
 	assert.equal(parsed.canonicalYaml, "", "canonical YAML stays empty until human approval");
@@ -121,7 +129,10 @@ it("creates a spec, previews diff, bootstraps an initial proposal, and expands m
 	assert.equal(parsed.directEditBlocked, true, "direct edit tools must not be exposed to agents");
 	assert.equal(parsed.decideTopicBlocked, true, "human-only decideTopic must not be exposed to agents");
 	assert.equal(parsed.requestAuditBlocked, true, "human-only requestAudit must not be exposed to agents");
+	assert.equal(parsed.requestContextMiningBlocked, true, "human-only requestContextMining must not be exposed");
+	assert.equal(parsed.driftToolRemoved, true, "out-of-scope drift tool must not exist");
 	assert.equal(parsed.lensCount, 4);
 	assert.equal(parsed.findingCount, 1);
 	assert.equal(parsed.decisionStatus, "open");
+	assert.ok(parsed.canvasItemCount > 0, "canvas export must create board items");
 });

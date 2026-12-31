@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { DEFAULT_SPEC_YAML } from "../shared/default-spec.ts";
-import { analyzeSpecCoverage } from "../shared/spec-coverage.ts";
+import { analyzeSpecCoverage, suggestContextQueries } from "../shared/spec-coverage.ts";
 import { parseSpecYaml } from "../shared/spec-utils.ts";
 
 describe("analyzeSpecCoverage", () => {
@@ -69,5 +69,22 @@ describe("analyzeSpecCoverage", () => {
 		assert.ok(codes.has("LEGAL_PERSONAL_DATA_LIFECYCLE"));
 		assert.ok(codes.has("LEGAL_COMMERCIAL_TRANSACTION"));
 		assert.ok(report.metrics.requiredFieldsTotal >= 2);
+	});
+
+	it("suggests deduplicated search queries prioritizing open decisions and findings", () => {
+		const parsed = parseSpecYaml(DEFAULT_SPEC_YAML);
+		assert.ok(parsed.spec);
+		const queries = suggestContextQueries(
+			parsed.spec!,
+			[
+				{ topic: "権限境界の定義", status: "open" },
+				{ topic: "決定済みトピック", status: "decided" },
+			],
+			[{ title: "通信エラー時の入力保持", status: "open" }],
+		);
+		assert.equal(queries[0], "権限境界の定義");
+		assert.equal(queries[1], "通信エラー時の入力保持");
+		assert.ok(!queries.includes("決定済みトピック"));
+		assert.ok(queries.length <= 6);
 	});
 });

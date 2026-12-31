@@ -51,6 +51,7 @@ export default defineFacet((_host, self) => {
 			review: { label: messages.message("toolReview") },
 			findings: { label: messages.message("toolFindings") },
 			decisions: { label: messages.message("toolDecisions") },
+			canvas: { label: messages.message("toolCanvas") },
 		},
 	});
 	thingMention(self, SpecKind, { title: messages.message("kindTitle"), icon: DescriptionIcon });

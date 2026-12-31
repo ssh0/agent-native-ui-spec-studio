@@ -10,6 +10,7 @@ import {
 	type Caller,
 	defineFacet,
 	forbidden,
+	int,
 	invalid,
 	nul,
 	obj,
@@ -19,8 +20,12 @@ import {
 	str,
 	union,
 	uuidv7,
+	Workspace,
+	withTicks,
 } from "@earendil-works/pi-roam/v1";
+import { BoardKind } from "@earendil-works/pi-roam/v1/canvas";
 import { MANAGE, switchSchemas } from "@earendil-works/pi-roam/v1/harness";
+import { SessionSearch } from "@earendil-works/pi-roam/v1/search";
 import {
 	callerKey,
 	People,
@@ -39,9 +44,13 @@ import {
 	type SpecVersionSummary,
 } from "./contract.ts";
 import { uiSpecPlugin } from "./plugin.ts";
+import { buildSpecCanvasItems } from "./shared/spec-canvas.ts";
+import { suggestContextQueries } from "./shared/spec-coverage.ts";
+import { parseSpecYaml } from "./shared/spec-utils.ts";
 import {
 	analyzeCoverageFromState,
 	buildAuditPrompt,
+	buildContextMiningPrompt,
 	compareVersionsState,
 	computeProposalPreview,
 	createInitialStoredSpec,
@@ -49,6 +58,7 @@ import {
 	decideProposalState,
 	decideTopicState,
 	EMPTY_STORED_AUDIT,
+	EMPTY_STORED_CANVAS,
 	EMPTY_STORED_SPEC,
 	editStructuredState,
 	generateListsFromState,
@@ -56,6 +66,7 @@ import {
 	loadVersionDetail,
 	migrateStateTo21,
 	proposeDecisionState,
+	recordCanvasBoardState,
 	renderFlowFromState,
 	renderWireframeFromState,
 	reportFindingsState,
@@ -63,6 +74,8 @@ import {
 	reviewSpecState,
 	SpecLogicError,
 	type StoredAuditState,
+	type StoredCanvasBoard,
+	type StoredCanvasState,
 	type StoredSpecDecision,
 	type StoredSpecFinding,
 	type StoredSpecState,
@@ -201,6 +214,20 @@ const StoredAuditSchema = obj({
 	decisions: arr(StoredDecisionSchema),
 });
 
+const StoredCanvasBoardSchema = obj({
+	boardId: str(),
+	workspaceId: str(),
+	mode: oneOf("overview", "decisions"),
+	title: str(),
+	itemCount: int(),
+	createdBy: str(),
+	createdAt: str(),
+});
+
+const StoredCanvasStoreSchema = obj({
+	canvasBoards: arr(StoredCanvasBoardSchema),
+});
+
 // Keep v1 untouched for live Pi Roam compatibility.
 const SpecStore = uiSpecPlugin.thingValue(SpecKind, "store", {
 	version: 1,
@@ -208,16 +235,23 @@ const SpecStore = uiSpecPlugin.thingValue(SpecKind, "store", {
 	empty: EMPTY_STORED_SPEC,
 });
 
-// New v1 value storing audit findings and structured decisions.
+// Keep v1 untouched for live Pi Roam compatibility.
 const SpecAuditStore = uiSpecPlugin.thingValue(SpecKind, "audit", {
 	version: 1,
 	schema: StoredAuditSchema,
 	empty: EMPTY_STORED_AUDIT,
 });
 
+// New v1 value storing exported specification Canvas boards.
+const SpecCanvasStore = uiSpecPlugin.thingValue(SpecKind, "canvas", {
+	version: 1,
+	schema: StoredCanvasStoreSchema,
+	empty: EMPTY_STORED_CANVAS,
+});
+
 const KNOWN_SWITCHES = new Set<string>([...SPEC_SWITCHES, MANAGE]);
 export const SpecSwitches = uiSpecPlugin.thingValue(SpecToolsKind, "switches", {
-	version: 2,
+	version: 4,
 	schema: switchSchemas(SPEC_SWITCHES).Disabled,
 	empty: [],
 	migrate: (old) =>
@@ -298,10 +332,14 @@ function sortDecisions(state: StoredAuditState): StoredSpecDecision[] {
 	});
 }
 
+function sortCanvasBoards(state: StoredCanvasState): StoredCanvasBoard[] {
+	return [...state.canvasBoards].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
 export default defineFacet((host) => {
 	serveToolSwitches(host, SpecToolsKind, SPEC_SWITCHES, SpecSwitches);
 	thingServer(host, SpecKind, {
-		values: [SpecStore, SpecAuditStore],
+		values: [SpecStore, SpecAuditStore, SpecCanvasStore],
 		making: async ({ thing, input }, ctx) => {
 			if (!input.yaml) return;
 			const initial = mapError(() => createInitialStoredSpec(input.yaml));
@@ -310,14 +348,69 @@ export default defineFacet((host) => {
 		implement: ({ thing, workspace, caller, self }) => {
 			const store = SpecStore.at(self, thing);
 			const auditStore = SpecAuditStore.at(self, thing);
+			const canvasStore = SpecCanvasStore.at(self, thing);
 			const runtime = self.registry(ServerRuntime);
 			const actor = callerLabel(caller);
+
+			const verifyPersonSessionSend = async (
+				ctx: Parameters<Parameters<typeof runtime.value.host.root>[0]>[0],
+				notSessionMessage: string,
+			): Promise<{
+				session: SessionId;
+				personId: Extract<Caller, { kind: "person" }>["person"];
+				personName: string;
+			}> => {
+				if (caller.kind !== "person") {
+					throw invalid("args", "人による操作が必要です。");
+				}
+				const wsKind = (await ctx.get(WorkspaceKindOf, { workspace })).kind.value;
+				if (wsKind !== SessionWorkspace.name) {
+					throw invalid("args", notSessionMessage);
+				}
+				const named = await (await ctx.get(People, {})).named({ person: caller.person }, ctx);
+				const personName = named?.name ?? "User";
+				const session = workspace as unknown as SessionId;
+				const principalKey = callerKey({ kind: "person", person: caller.person, name: personName });
+				const access = (await ctx.get(SessionAccess, { session, callerKey: principalKey })).answer.value;
+				if (!access || !access.ticks.includes("send")) {
+					throw forbidden("このセッションのエージェントへメッセージを送信する権限がありません。");
+				}
+				return {
+					session,
+					personId: caller.person,
+					personName,
+				};
+			};
+
+			const dispatchToSession = async (
+				session: SessionId,
+				person: Extract<Caller, { kind: "person" }>["person"],
+				personName: string,
+				text: string,
+				kindTag: string,
+				ctx: Parameters<Parameters<typeof runtime.value.host.root>[0]>[0],
+			) => {
+				await runtime.value.host.root(
+					async (root) =>
+						(await root.get(SessionControl, { session })).send(
+							{
+								text,
+								author: { kind: "person", person, name: personName },
+								requestId: `${thing}:${kindTag}:${uuidv7()}`,
+							},
+							root,
+						),
+					ctx,
+				);
+			};
+
 			return {
 				doc: () => self.derive([store.value], ([state]) => state.doc),
 				versions: () => self.derive([store.value], ([state]) => versionSummaries(state)),
 				proposals: () => self.derive([store.value], ([state]) => proposalSummaries(state)),
 				findings: () => self.derive([auditStore.value], ([state]) => sortFindings(state)),
 				decisions: () => self.derive([auditStore.value], ([state]) => sortDecisions(state)),
+				canvasBoards: () => self.derive([canvasStore.value], ([state]) => sortCanvasBoards(state)),
 
 				loadDoc: async () => store.value.value.doc,
 				validateYaml: async ({ yaml }) => validateSpecSource(store.value.value, yaml),
@@ -420,25 +513,88 @@ export default defineFacet((host) => {
 					return out!;
 				},
 
-				requestAudit: async ({ focus, stage, note }, ctx) => {
-					if (caller.kind !== "person") {
-						throw invalid("args", "人による操作が必要です。");
+				searchPastDiscussions: async ({ query, limit }, ctx) => {
+					const specSnapshot = clonePlain(store.value.value);
+					const auditSnapshot = clonePlain(auditStore.value.value);
+					const parsed = specSnapshot.doc.yaml ? parseSpecYaml(specSnapshot.doc.yaml) : undefined;
+					const spec = parsed?.spec && parsed.issues.length === 0 ? parsed.spec : undefined;
+					const suggested = suggestContextQueries(spec, auditSnapshot.decisions, auditSnapshot.findings);
+					const effectiveQuery = (query?.trim() || suggested[0] || "").trim();
+					if (caller.kind !== "person" || !effectiveQuery) {
+						return { available: false, query: effectiveQuery, hits: [] };
 					}
-					const wsKind = (await ctx.get(WorkspaceKindOf, { workspace })).kind.value;
-					if (wsKind !== SessionWorkspace.name) {
-						throw invalid(
-							"args",
-							"AI 監査はセッション内で開いた仕様書から実行してください（チャット欄で @メンションして依頼することもできます）。",
+					try {
+						const hits = await runtime.value.host.root(
+							async (root) =>
+								(await root.get(SessionSearch, {})).search({ query: effectiveQuery, limit: limit ?? 10 }, root),
+							ctx,
+							{ principal: { kind: "person", person: caller.person, name: "User" } },
 						);
+						return {
+							available: true,
+							query: effectiveQuery,
+							hits: hits.map((hit) => ({
+								session: String(hit.session),
+								conversation: String(hit.conversation),
+								entry: Number(hit.entry),
+								role: hit.role,
+								messageAt: Number(hit.messageAt),
+								snippet: hit.snippet,
+								sessionTitle: hit.place.title,
+							})),
+						};
+					} catch {
+						return { available: false, query: effectiveQuery, hits: [] };
 					}
-					const named = await (await ctx.get(People, {})).named({ person: caller.person }, ctx);
-					const personName = named?.name ?? "User";
-					const session = workspace as unknown as SessionId;
-					const principalKey = callerKey({ kind: "person", person: caller.person, name: personName });
-					const access = (await ctx.get(SessionAccess, { session, callerKey: principalKey })).answer.value;
-					if (!access || !access.ticks.includes("send")) {
-						throw forbidden("このセッションのエージェントへメッセージを送信する権限がありません。");
+				},
+
+				exportCanvasBoard: async ({ mode, decisionId, title }, ctx) => {
+					const specSnapshot = clonePlain(store.value.value);
+					const auditSnapshot = clonePlain(auditStore.value.value);
+					const parsed = specSnapshot.doc.yaml ? parseSpecYaml(specSnapshot.doc.yaml) : undefined;
+					const spec = parsed?.spec && parsed.issues.length === 0 ? parsed.spec : undefined;
+					const { boardTitle, items } = buildSpecCanvasItems({
+						mode,
+						spec,
+						specTitle: spec?.title || "UI仕様書",
+						findings: auditSnapshot.findings,
+						decisions: auditSnapshot.decisions,
+						decisionId,
+					});
+					const finalTitle = title?.trim() || boardTitle;
+					const ws = await ctx.get(Workspace, { workspace });
+					const maker = withTicks(ws, "make");
+					if (!maker) {
+						throw forbidden("この場所に Canvas ボードを作成する権限がありません。");
 					}
+					const { thing: boardId } = await maker.makeThing(
+						{ kind: BoardKind.name, name: finalTitle, input: {} },
+						ctx,
+					);
+					const boardRef = await ctx.get(BoardKind.contract, { workspace, thing: boardId });
+					const drawer = withTicks(boardRef, "draw");
+					if (!drawer) {
+						throw forbidden("作成した Canvas ボードへ描画する権限がありません。");
+					}
+					await drawer.add({ items }, ctx);
+					const record: StoredCanvasBoard = {
+						boardId: String(boardId),
+						workspaceId: String(workspace),
+						mode,
+						title: finalTitle,
+						itemCount: items.length,
+						createdBy: actor,
+						createdAt: new Date().toISOString(),
+					};
+					await canvasStore.update((current) => recordCanvasBoardState(current, record), ctx);
+					return { boardId: String(boardId), title: finalTitle, itemCount: items.length };
+				},
+
+				requestAudit: async ({ focus, stage, note }, ctx) => {
+					const verified = await verifyPersonSessionSend(
+						ctx,
+						"AI 監査はセッション内で開いた仕様書から実行してください（チャット欄で @メンションして依頼することもできます）。",
+					);
 					const specSnapshot = clonePlain(store.value.value);
 					const auditSnapshot = clonePlain(auditStore.value.value);
 					const coverage = analyzeCoverageFromState(specSnapshot);
@@ -453,19 +609,47 @@ export default defineFacet((host) => {
 						openFindingsCount,
 						decidedCount,
 					});
-					await runtime.value.host.root(
-						async (root) =>
-							(await root.get(SessionControl, { session })).send(
-								{
-									text: promptText,
-									author: { kind: "person", person: caller.person, name: personName },
-									requestId: `${thing}:audit:${uuidv7()}`,
-								},
-								root,
-							),
+					await dispatchToSession(
+						verified.session,
+						verified.personId,
+						verified.personName,
+						promptText,
+						"audit",
 						ctx,
 					);
-					return { sent: true, sessionId: String(session) };
+					return { sent: true, sessionId: String(verified.session) };
+				},
+
+				requestContextMining: async ({ query, note }, ctx) => {
+					const verified = await verifyPersonSessionSend(
+						ctx,
+						"会話履歴マイニングはセッション内で開いた仕様書から実行してください。",
+					);
+					const specSnapshot = clonePlain(store.value.value);
+					const auditSnapshot = clonePlain(auditStore.value.value);
+					const parsed = specSnapshot.doc.yaml ? parseSpecYaml(specSnapshot.doc.yaml) : undefined;
+					const spec = parsed?.spec && parsed.issues.length === 0 ? parsed.spec : undefined;
+					const suggestedQueries = suggestContextQueries(spec, auditSnapshot.decisions, auditSnapshot.findings);
+					const decidedTopics = auditSnapshot.decisions.filter((d) => d.status === "decided").map((d) => d.topic);
+					const openDecisionCount = auditSnapshot.decisions.filter((d) => d.status === "open").length;
+					const promptText = buildContextMiningPrompt({
+						specId: thing,
+						specTitle: spec?.title || "UI仕様書",
+						query,
+						note,
+						suggestedQueries,
+						decidedTopics,
+						openDecisionCount,
+					});
+					await dispatchToSession(
+						verified.session,
+						verified.personId,
+						verified.personName,
+						promptText,
+						"mining",
+						ctx,
+					);
+					return { sent: true, sessionId: String(verified.session) };
 				},
 
 				decideTopic: async (args, ctx) => {

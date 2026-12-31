@@ -29,6 +29,7 @@ export const messages = uiSpecPlugin.messages({
 		toolCoverage: "Analyze specification coverage and domain signals",
 		toolFindings: "List, report, and update gap/omission findings",
 		toolDecisions: "List and propose structured specification decisions",
+		toolCanvas: "Visual overview and decision comparison on Canvas boards",
 		tooLarge: "The YAML specification exceeds the 500 KB limit.",
 	},
 });

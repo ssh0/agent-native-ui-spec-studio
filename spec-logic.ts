@@ -987,3 +987,62 @@ export function buildAuditPrompt(input: {
 		.filter(Boolean)
 		.join("\n");
 }
+
+// ---------- Plan C: Context Mining & Canvas Board Records ----------
+
+export type StoredCanvasBoard = {
+	boardId: string;
+	workspaceId: string;
+	mode: "overview" | "decisions";
+	title: string;
+	itemCount: number;
+	createdBy: string;
+	createdAt: string;
+};
+
+export type StoredCanvasState = {
+	canvasBoards: StoredCanvasBoard[];
+};
+
+export const EMPTY_STORED_CANVAS: StoredCanvasState = {
+	canvasBoards: [],
+};
+
+const MAX_CANVAS_BOARDS = 20;
+
+export function recordCanvasBoardState(canvasState: StoredCanvasState, entry: StoredCanvasBoard): StoredCanvasState {
+	const deduped = canvasState.canvasBoards.filter((item) => item.boardId !== entry.boardId);
+	return {
+		canvasBoards: [entry, ...deduped].slice(0, MAX_CANVAS_BOARDS),
+	};
+}
+
+export function buildContextMiningPrompt(input: {
+	specId: string;
+	specTitle: string;
+	query?: string;
+	note?: string;
+	suggestedQueries: string[];
+	decidedTopics: string[];
+	openDecisionCount: number;
+}): string {
+	const q = input.query?.trim();
+	const queries = q ? [q, ...input.suggestedQueries.filter((item) => item !== q)] : input.suggestedQueries;
+	return [
+		`UI 仕様書「${input.specTitle}」（spec: \`${input.specId}\`）について、過去の会話履歴（コンパクション・ハンドオフ前を含む）から未記録の決定事項・前提・矛盾をマイニングしてください。`,
+		q ? `- 重点検索キーワード: ${q}` : "",
+		input.note?.trim() ? `- ユーザーからの補足: ${input.note.trim()}` : "",
+		queries.length > 0 ? `- 推奨検索キーワード候補: ${queries.slice(0, 6).join(" / ")}` : "",
+		`- 既存の決定済み事項: ${input.decidedTopics.length} 件 / 未決論点: ${input.openDecisionCount} 件`,
+		input.decidedTopics.length > 0 ? `  例: ${input.decidedTopics.slice(0, 5).join(" / ")}` : "",
+		"",
+		"### 実行手順",
+		`1. \`studio__ui_spec__spec__decisions\`（\`action: "list"\`）および \`load\` で現行仕様と登録済み決定を確認する。`,
+		'2. `pi__context__tools__search` と `pi__context__tools__read`（`mode: "items"` または `"tail"`）を使って会話履歴を検索・引用し、仕様や決定台帳に反映されていない合意事項・却下理由・前提を抽出する。',
+		'3. 未記録の合意・未決論点は `studio__ui_spec__spec__decisions`（`action: "propose"`）で登録する。各論点の `sourceRef` には必ず `context/entry-<entryId>` を記載すること。',
+		'4. 過去の発言と現行仕様・決定済み事項の矛盾を見つけた場合は `studio__ui_spec__spec__findings`（`action: "report"`, `perspective: "consistency"`）で登録する。',
+		"5. 判断が割れている重要事項は `pi__things__workspace__ask` の選択カードでユーザーへ確認する（決定の確定は人間専用）。",
+	]
+		.filter(Boolean)
+		.join("\n");
+}
