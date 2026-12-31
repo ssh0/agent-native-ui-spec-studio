@@ -1,5 +1,6 @@
 // Contract for UI Spec Studio (`studio.ui-spec`):
-// - `SpecKind`: a structured UI specification document with immutable versions, element reviews, and AI proposals.
+// - `SpecKind`: a structured UI specification document with immutable versions, element reviews,
+//   multi-perspective AI gap audits (findings), structured decision logs, and source-backed proposals.
 // - `SpecToolsKind`: per-place agent tool switches controlling which UI Spec tools agents receive.
 // Data only: imported by server, worker, web, and test facets.
 
@@ -8,6 +9,7 @@ import {
 	bool,
 	editor,
 	type IdOf,
+	int,
 	lit,
 	method,
 	nul,
@@ -36,6 +38,18 @@ export const ElementDecisionSchema = oneOf("approved", "changes_requested", "com
 export const ProposalStatusSchema = oneOf("proposed", "approved", "rejected");
 export const FlowDiagramKindSchema = oneOf("flows", "screens", "useCases", "states");
 export const ChangeKindSchema = oneOf("added", "removed", "changed");
+
+export const AuditPerspectiveSchema = oneOf(
+	"exception_edge",
+	"user_journey",
+	"business_ops",
+	"legal_compliance",
+	"consistency",
+);
+export const AuditFocusSchema = oneOf("all", "exception_edge", "user_journey", "business_ops", "legal_compliance");
+export const FindingSeveritySchema = oneOf("blocker", "warning", "suggestion");
+export const FindingStatusSchema = oneOf("open", "addressed", "dismissed");
+export const DecisionStatusSchema = oneOf("open", "decided", "superseded");
 
 export const ValidationIssueSchema = obj({
 	path: str(),
@@ -77,6 +91,135 @@ export const ElementReviewSchema = obj({
 	decision: ElementDecisionSchema,
 	comment: str(),
 	createdAt: str(),
+});
+
+export const CoverageGapSchema = obj({
+	code: str(),
+	perspective: AuditPerspectiveSchema,
+	severity: FindingSeveritySchema,
+	title: str(),
+	detail: str(),
+	missingFlowOrUseCase: str(),
+	targetKeys: arr(str()),
+});
+
+export const DomainSignalSchema = obj({
+	kind: oneOf("personal_data", "payment_contract", "external_integration", "multi_role_governance"),
+	label: str(),
+	matchedTerms: arr(str()),
+	checkPrompts: arr(str()),
+});
+
+export const CoverageMetricsSchema = obj({
+	flowStepsTotal: int(),
+	flowStepsLinkedToUseCase: int(),
+	useCasesTotal: int(),
+	useCasesLinkedFromFlow: int(),
+	useCasesWithExceptionBranch: int(),
+	actorsTotal: int(),
+	actorsInUseCases: int(),
+	externalSystemsTotal: int(),
+	externalSystemsInFlows: int(),
+	screensTotal: int(),
+	screensWithStateFlow: int(),
+	deadEndScreenIds: arr(str()),
+	requiredFieldsTotal: int(),
+});
+
+export const AuditLensRubricSchema = obj({
+	perspective: AuditPerspectiveSchema,
+	label: str(),
+	subagentName: str(),
+	focusPoints: arr(str()),
+});
+
+export const CoverageReportSchema = obj({
+	valid: bool(),
+	metrics: CoverageMetricsSchema,
+	domainSignals: arr(DomainSignalSchema),
+	gaps: arr(CoverageGapSchema),
+	auditLenses: arr(AuditLensRubricSchema),
+});
+
+export const SpecFindingInputSchema = obj({
+	perspective: AuditPerspectiveSchema,
+	severity: FindingSeveritySchema,
+	title: str({ min: 1, max: 300 }),
+	detail: str({ min: 1, max: 4000 }),
+	missingFlowOrUseCase: opt(str({ max: 2000 })),
+	targetKeys: arr(str({ min: 1 }), { min: 1, max: 50 }),
+});
+
+export const SpecFindingSchema = obj({
+	id: str(),
+	perspective: AuditPerspectiveSchema,
+	severity: FindingSeveritySchema,
+	title: str(),
+	detail: str(),
+	missingFlowOrUseCase: str(),
+	targetKeys: arr(str()),
+	status: FindingStatusSchema,
+	resolutionNote: opt(str()),
+	linkedDecisionId: opt(str()),
+	linkedProposalId: opt(str()),
+	createdVersionId: union([str(), nul()]),
+	createdBy: str(),
+	createdAt: str(),
+	updatedAt: str(),
+});
+
+export const DecisionOptionInputSchema = obj({
+	id: str({ min: 1, max: 100 }),
+	label: str({ min: 1, max: 300 }),
+	prosCons: str({ min: 1, max: 2000 }),
+});
+
+export const DecisionOptionSchema = obj({
+	id: str(),
+	label: str(),
+	prosCons: str(),
+});
+
+export const ProposeDecisionArgsSchema = obj({
+	perspective: AuditPerspectiveSchema,
+	topic: str({ min: 1, max: 300 }),
+	question: str({ min: 1, max: 2000 }),
+	options: arr(DecisionOptionInputSchema, { min: 2, max: 10 }),
+	recommendedOptionId: union([str(), nul()]),
+	targetKeys: arr(str({ min: 1 }), { min: 1, max: 50 }),
+	sourceRef: opt(str({ max: 500 })),
+	relatedFindingIds: opt(arr(str(), { max: 30 })),
+});
+
+export const DecideTopicArgsSchema = obj({
+	decisionId: str({ min: 1 }),
+	status: oneOf("decided", "superseded"),
+	chosenOptionId: union([str(), nul()]),
+	decisionSummary: str({ min: 1, max: 2000 }),
+	rationale: str({ min: 1, max: 4000 }),
+	relatedProposalId: opt(str()),
+	resolveRelatedFindings: opt(bool()),
+});
+
+export const SpecDecisionSchema = obj({
+	id: str(),
+	perspective: AuditPerspectiveSchema,
+	topic: str(),
+	status: DecisionStatusSchema,
+	question: str(),
+	options: arr(DecisionOptionSchema),
+	recommendedOptionId: union([str(), nul()]),
+	chosenOptionId: union([str(), nul()]),
+	decisionSummary: str(),
+	rationale: str(),
+	targetKeys: arr(str()),
+	sourceRef: str(),
+	relatedFindingIds: arr(str()),
+	relatedProposalId: union([str(), nul()]),
+	proposedBy: str(),
+	decidedBy: union([str(), nul()]),
+	createdAt: str(),
+	decidedAt: union([str(), nul()]),
 });
 
 export const ProposalSourceInputSchema = obj({
@@ -195,6 +338,14 @@ export type ProposalDetail = Static<typeof ProposalDetailSchema>;
 export type VersionDetail = Static<typeof VersionDetailSchema>;
 export type ElementReviewItem = Static<typeof ElementReviewSchema>;
 export type TargetChangeSummaryItem = Static<typeof TargetChangeSummarySchema>;
+export type SpecFindingItem = Static<typeof SpecFindingSchema>;
+export type SpecDecisionItem = Static<typeof SpecDecisionSchema>;
+export type AuditPerspective = Static<typeof AuditPerspectiveSchema>;
+export type AuditFocus = Static<typeof AuditFocusSchema>;
+export type FindingSeverity = Static<typeof FindingSeveritySchema>;
+export type FindingStatus = Static<typeof FindingStatusSchema>;
+export type DecisionStatus = Static<typeof DecisionStatusSchema>;
+export type CoverageReportItem = Static<typeof CoverageReportSchema>;
 
 /** A UI Specification document Thing (`studio.ui-spec.spec`). */
 export const SpecKind = uiSpecPlugin.thing("spec", {
@@ -204,6 +355,8 @@ export const SpecKind = uiSpecPlugin.thing("spec", {
 		doc: SpecDocStateSchema,
 		versions: arr(SpecVersionSummarySchema),
 		proposals: arr(SpecProposalSummarySchema),
+		findings: arr(SpecFindingSchema),
+		decisions: arr(SpecDecisionSchema),
 	},
 	methods: {
 		/** Returns the current canonical document and review metadata. */
@@ -213,6 +366,8 @@ export const SpecKind = uiSpecPlugin.thing("spec", {
 			obj({ yaml: opt(str({ max: MAX_YAML_SIZE })) }),
 			obj({ valid: bool(), issues: arr(ValidationIssueSchema) }),
 		),
+		/** Analyzes deterministic coverage gaps and domain/legal signals. */
+		analyzeCoverage: method(obj({ yaml: opt(str({ max: MAX_YAML_SIZE })) }), CoverageReportSchema),
 		/** Renders the specification as an escaped HTML wireframe fragment. */
 		renderWireframe: method(
 			obj({ yaml: opt(str({ max: MAX_YAML_SIZE })) }),
@@ -265,6 +420,35 @@ export const SpecKind = uiSpecPlugin.thing("spec", {
 			}),
 			ElementReviewSchema,
 		),
+		/** Records or updates structured gap/omission findings across audit perspectives. */
+		reportFindings: method(
+			obj({ findings: arr(SpecFindingInputSchema, { min: 1, max: 30 }) }),
+			obj({ added: arr(SpecFindingSchema) }),
+		),
+		/** Updates a finding's lifecycle status and optional links to a decision or proposal. */
+		updateFindingStatus: method(
+			obj({
+				findingId: str({ min: 1 }),
+				status: FindingStatusSchema,
+				resolutionNote: opt(str({ max: 2000 })),
+				linkedDecisionId: opt(str()),
+				linkedProposalId: opt(str()),
+			}),
+			SpecFindingSchema,
+		),
+		/** Adds an open decision topic with compared options for human confirmation. */
+		proposeDecision: method(ProposeDecisionArgsSchema, SpecDecisionSchema),
+		/** Human-only: starts a multi-perspective AI gap audit in the current session. */
+		requestAudit: method(
+			obj({
+				focus: AuditFocusSchema,
+				stage: opt(ReviewStageSchema),
+				note: opt(str({ max: 2000 })),
+			}),
+			obj({ sent: bool(), sessionId: str() }),
+		),
+		/** Human-only: finalizes or supersedes a decision topic and optionally resolves linked findings. */
+		decideTopic: method(DecideTopicArgsSchema, SpecDecisionSchema),
 		/** Human-only: saves canonical YAML (drafts allowed; relation errors rejected). */
 		updateYaml: method(
 			obj({
@@ -296,8 +480,11 @@ export const SpecKind = uiSpecPlugin.thing("spec", {
 				"doc",
 				"versions",
 				"proposals",
+				"findings",
+				"decisions",
 				"loadDoc",
 				"validateYaml",
+				"analyzeCoverage",
 				"renderWireframe",
 				"renderFlow",
 				"generatedLists",
@@ -310,18 +497,34 @@ export const SpecKind = uiSpecPlugin.thing("spec", {
 		},
 		propose: {
 			label: messages.message("tickPropose"),
-			gives: ["read", "createProposal"],
+			gives: ["read", "createProposal", "proposeDecision"],
 			atLeast: participant,
 		},
 		review: {
 			label: messages.message("tickReview"),
-			gives: ["read", "reviewSpec", "reviewElement"],
+			gives: ["read", "reviewSpec", "reviewElement", "reportFindings", "updateFindingStatus"],
+			atLeast: participant,
+		},
+		audit: {
+			label: messages.message("tickAudit"),
+			for: "people",
+			gives: ["read", "requestAudit"],
 			atLeast: participant,
 		},
 		edit: {
 			label: messages.message("tickEdit"),
 			for: "people",
-			gives: ["read", "propose", "review", "updateYaml", "editStructured", "migrateTo21", "decideProposal"],
+			gives: [
+				"read",
+				"propose",
+				"review",
+				"audit",
+				"updateYaml",
+				"editStructured",
+				"migrateTo21",
+				"decideProposal",
+				"decideTopic",
+			],
 			atLeast: editor,
 		},
 	},
@@ -332,8 +535,8 @@ export const SpecKind = uiSpecPlugin.thing("spec", {
 export type SpecId = IdOf<typeof SpecKind>;
 export const SpecId = str<SpecId>();
 
-/** Agent tool switches exposed per Place for UI Spec Studio. */
-export const SPEC_SWITCHES = [
+/** Original v1 switch list kept for store migration tests. */
+export const SPEC_SWITCHES_V1 = [
 	"make",
 	"load",
 	"validate",
@@ -345,6 +548,24 @@ export const SPEC_SWITCHES = [
 	"proposal_create",
 	"proposals",
 	"review",
+] as const;
+
+/** Agent tool switches exposed per Place for UI Spec Studio (v2 adds audit/decision tools). */
+export const SPEC_SWITCHES = [
+	"make",
+	"load",
+	"validate",
+	"coverage",
+	"render_wireframe",
+	"render_flow",
+	"versions",
+	"proposal_preview",
+	"bootstrap",
+	"proposal_create",
+	"proposals",
+	"review",
+	"findings",
+	"decisions",
 ] as const;
 
 /** Per-place switch set controlling which UI Spec tools agents receive. */

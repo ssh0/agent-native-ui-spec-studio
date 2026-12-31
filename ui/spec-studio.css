@@ -1719,3 +1719,254 @@
 .bpmnkit-canvas-host[data-theme="neon"] .bpmnkit-edge-waypoint-ball {
 	fill: oklch(72% 0.18 185);
 }
+
+/* Multi-perspective AI gap audit & decision log workspace */
+.spec-audit-page {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+	padding: 20px 24px 40px;
+	display: flex;
+	flex-direction: column;
+	gap: 20px;
+}
+.spec-audit-launcher {
+	border: 1px solid var(--spec-border-strong);
+	border-radius: 8px;
+	background: hsl(var(--card));
+	padding: 18px 20px;
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+}
+.spec-audit-launcher-head {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	align-items: flex-start;
+	gap: 12px;
+}
+.spec-audit-counts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.spec-audit-controls {
+	display: grid;
+	grid-template-columns: minmax(220px, 280px) minmax(0, 1fr) auto;
+	gap: 12px;
+	align-items: end;
+}
+.spec-audit-note-field {
+	min-width: 0;
+}
+.spec-coverage-section {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.spec-coverage-cards {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+	gap: 10px;
+}
+.spec-coverage-card {
+	border: 1px solid var(--spec-border);
+	border-radius: 8px;
+	background: hsl(var(--card));
+	padding: 12px 14px;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.spec-coverage-card small {
+	color: hsl(var(--muted-foreground));
+	font-size: 11px;
+}
+.spec-coverage-card strong {
+	font-size: 18px;
+	font-variant-numeric: tabular-nums;
+}
+.spec-domain-signals {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	font-size: 12px;
+}
+.spec-signal-chip {
+	display: inline-flex;
+	align-items: center;
+	border: 1px solid var(--spec-border-strong);
+	background: hsl(var(--muted));
+	border-radius: 999px;
+	padding: 2px 10px;
+	font-size: 11px;
+}
+.spec-gap-list {
+	list-style: none;
+	margin: 8px 0 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.spec-gap-row {
+	border: 1px solid var(--spec-border);
+	border-radius: 6px;
+	background: hsl(var(--card));
+	padding: 10px 12px;
+	display: flex;
+	justify-content: space-between;
+	align-items: flex-start;
+	gap: 12px;
+}
+.spec-perspective-pills {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+.spec-audit-grid {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+	gap: 20px;
+	align-items: start;
+}
+.spec-audit-column {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	min-width: 0;
+}
+.spec-audit-column .spec-section-heading {
+	gap: 10px;
+	margin: 0;
+}
+.spec-audit-column .spec-section-heading h2 {
+	margin: 0;
+	font-size: 16px;
+	white-space: nowrap;
+}
+.spec-audit-column .spec-section-heading .spec-proposal-actions {
+	flex-wrap: nowrap;
+	align-items: center;
+	margin-top: 0;
+}
+.spec-audit-column .spec-section-heading select {
+	width: auto;
+	padding: 5px 10px;
+	font-size: 12px;
+}
+.spec-card-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.spec-finding-card,
+.spec-decision-card {
+	border: 1px solid var(--spec-border-strong);
+	border-radius: 8px;
+	background: hsl(var(--card));
+	padding: 14px 16px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+.spec-finding-card h3,
+.spec-decision-card h3 {
+	margin: 0;
+	font-size: 14px;
+}
+.spec-badge-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+.spec-severity {
+	display: inline-flex;
+	align-items: center;
+	border-radius: 4px;
+	padding: 2px 7px;
+	font-size: 10px;
+	font-weight: 600;
+	border: 1px solid var(--spec-border);
+}
+.spec-severity--blocker {
+	color: hsl(var(--destructive));
+	border-color: hsl(var(--destructive));
+}
+.spec-severity--warning {
+	color: hsl(var(--foreground));
+	background: hsl(var(--accent));
+}
+.spec-severity--suggestion {
+	color: hsl(var(--muted-foreground));
+}
+.spec-missing-uc {
+	border-left: 2px solid var(--spec-border-strong);
+	background: hsl(var(--muted));
+	padding: 8px 10px;
+	font-size: 12px;
+}
+.spec-missing-uc small {
+	display: block;
+	color: hsl(var(--muted-foreground));
+	font-size: 10px;
+	margin-bottom: 2px;
+}
+.spec-meta-line {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px;
+	font-size: 11px;
+	color: hsl(var(--muted-foreground));
+}
+.spec-option-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.spec-option-row {
+	border: 1px solid var(--spec-border);
+	border-radius: 6px;
+	padding: 8px 10px;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.spec-option-row.is-chosen {
+	border-color: hsl(var(--primary));
+	background: hsl(var(--accent));
+}
+.spec-option-row small {
+	color: hsl(var(--muted-foreground));
+	font-size: 11px;
+}
+.spec-decision-resolve,
+.spec-decision-summary,
+.spec-decision-form {
+	border-top: 1px solid var(--spec-border);
+	padding-top: 10px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.spec-checkbox-row {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 12px;
+}
+@media (max-width: 1000px) {
+	.spec-audit-controls,
+	.spec-audit-grid {
+		grid-template-columns: 1fr;
+	}
+}

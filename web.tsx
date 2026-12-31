@@ -40,6 +40,7 @@ export default defineFacet((_host, self) => {
 			make: { label: messages.message("toolMake") },
 			load: { label: messages.message("toolLoad") },
 			validate: { label: messages.message("toolValidate") },
+			coverage: { label: messages.message("toolCoverage") },
 			render_wireframe: { label: messages.message("toolRenderWireframe") },
 			render_flow: { label: messages.message("toolRenderFlow") },
 			versions: { label: messages.message("toolVersions") },
@@ -48,6 +49,8 @@ export default defineFacet((_host, self) => {
 			proposal_create: { label: messages.message("toolProposalCreate") },
 			proposals: { label: messages.message("toolProposals") },
 			review: { label: messages.message("toolReview") },
+			findings: { label: messages.message("toolFindings") },
+			decisions: { label: messages.message("toolDecisions") },
 		},
 	});
 	thingMention(self, SpecKind, { title: messages.message("kindTitle"), icon: DescriptionIcon });

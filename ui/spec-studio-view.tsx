@@ -30,11 +30,12 @@ import { parseSpecYaml } from "../shared/spec-utils.ts";
 import { specTargets } from "../shared/spec-versions.ts";
 import { GeneratedLists } from "./generated-lists.tsx";
 import { Button, Input } from "./primitives.tsx";
+import { AuditAndDecisionsTab } from "./spec-audit-tab.tsx";
 import { Note, SourceEditor } from "./spec-editor-ui.tsx";
 import type { SpecRouteState, SpecTab } from "./spec-route.ts";
 import { StageContent, sectionValue } from "./stage-content.tsx";
 
-export const SPEC_VIEW_READ = ["doc", "versions", "proposals"] as const;
+export const SPEC_VIEW_READ = ["doc", "versions", "proposals", "findings", "decisions"] as const;
 
 const statusLabels: Record<string, string> = {
 	draft: "下書き",
@@ -71,12 +72,14 @@ export function SpecStudioScreen({
 	held,
 	route,
 }: ThingViewProps<typeof SpecKind, typeof SPEC_VIEW_READ, SpecRouteState>) {
-	const { doc, versions, proposals } = held.data;
+	const { doc, versions, proposals, findings, decisions } = held.data;
 	const action = useAction(held);
 	const canEdit = held.can.edit !== undefined;
 	const canReview = held.can.review !== undefined;
 	const activeTab: SpecTab = route.value.tab;
 	const pendingProposalsCount = proposals.filter((p) => p.status === "proposed").length;
+	const openAuditCount =
+		findings.filter((f) => f.status === "open").length + decisions.filter((d) => d.status === "open").length;
 
 	const goTab = (tab: SpecTab, itemId?: string) => {
 		route.go(itemId ? { tab, itemId } : { tab });
@@ -93,6 +96,13 @@ export function SpecStudioScreen({
 						onClick={() => goTab("editor")}
 					>
 						仕様の編集
+					</button>
+					<button
+						type="button"
+						className={`spec-mode-tab ${activeTab === "audit" ? "is-active" : ""}`}
+						onClick={() => goTab("audit")}
+					>
+						ヌケモレ・決定台帳{openAuditCount > 0 ? ` (${openAuditCount})` : ""}
 					</button>
 					<button
 						type="button"
@@ -121,6 +131,21 @@ export function SpecStudioScreen({
 					canReview={canReview}
 					openVersion={(versionId) => goTab("reviews", versionId)}
 					openProposals={() => goTab("proposals")}
+					openAudit={() => goTab("audit")}
+				/>
+			)}
+			{activeTab === "audit" && (
+				<AuditAndDecisionsTab
+					doc={doc}
+					findings={findings}
+					decisions={decisions}
+					can={{
+						audit: held.can.audit,
+						review: held.can.review,
+						propose: held.can.propose,
+						edit: held.can.edit,
+					}}
+					action={action}
 				/>
 			)}
 			{activeTab === "proposals" && (
@@ -159,6 +184,7 @@ function EditorTab({
 	canReview,
 	openVersion,
 	openProposals,
+	openAudit,
 }: {
 	doc: SpecDocState;
 	held: SpecHeld;
@@ -167,6 +193,7 @@ function EditorTab({
 	canReview: boolean;
 	openVersion: (versionId: string) => void;
 	openProposals: () => void;
+	openAudit: () => void;
 }) {
 	const [stage, setStage] = useState<SpecStage>("domain");
 	const [domainSection, setDomainSection] = useState<DomainSection>("entities");
@@ -371,6 +398,9 @@ function EditorTab({
 				))}
 				<div className="spec-nav-footer">
 					<span>仕様形式 {spec?.version ?? "—"}</span>
+					<Button variant="outline" size="sm" disabled={hasUnapplied} onClick={openAudit}>
+						AI ヌケモレ監査
+					</Button>
 					<Button
 						variant="outline"
 						size="sm"

@@ -4,6 +4,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { parse, stringify } from "yaml";
 import { flowToBpmnXml } from "./shared/bpmn-flow.ts";
+import {
+	AUDIT_LENSES,
+	type AuditPerspective,
+	analyzeSpecCoverage,
+	type CoverageReport,
+	type FindingSeverity,
+} from "./shared/spec-coverage.ts";
 import { EditOperationSchema, editSpec } from "./shared/spec-edit.ts";
 import { generateSpecLists } from "./shared/spec-lists.ts";
 import { migrateSpecTo21 } from "./shared/spec-migration.ts";
@@ -602,4 +609,381 @@ export function compareVersionsState(state: StoredSpecState, fromVersionId: stri
 		toVersionId,
 		changes: toChangeSummaries(left, right),
 	};
+}
+
+export type StoredFindingStatus = "open" | "addressed" | "dismissed";
+export type StoredDecisionStatus = "open" | "decided" | "superseded";
+
+export type StoredSpecFinding = {
+	id: string;
+	perspective: AuditPerspective;
+	severity: FindingSeverity;
+	title: string;
+	detail: string;
+	missingFlowOrUseCase: string;
+	targetKeys: string[];
+	status: StoredFindingStatus;
+	resolutionNote?: string;
+	linkedDecisionId?: string;
+	linkedProposalId?: string;
+	createdVersionId: string | null;
+	createdBy: string;
+	createdAt: string;
+	updatedAt: string;
+};
+
+export type StoredDecisionOption = {
+	id: string;
+	label: string;
+	prosCons: string;
+};
+
+export type StoredSpecDecision = {
+	id: string;
+	perspective: AuditPerspective;
+	topic: string;
+	status: StoredDecisionStatus;
+	question: string;
+	options: StoredDecisionOption[];
+	recommendedOptionId: string | null;
+	chosenOptionId: string | null;
+	decisionSummary: string;
+	rationale: string;
+	targetKeys: string[];
+	sourceRef: string;
+	relatedFindingIds: string[];
+	relatedProposalId: string | null;
+	proposedBy: string;
+	decidedBy: string | null;
+	createdAt: string;
+	decidedAt: string | null;
+};
+
+export type StoredAuditState = {
+	findings: StoredSpecFinding[];
+	decisions: StoredSpecDecision[];
+};
+
+export const EMPTY_STORED_AUDIT: StoredAuditState = {
+	findings: [],
+	decisions: [],
+};
+
+export function analyzeCoverageFromState(state: StoredSpecState, yaml?: string): CoverageReport {
+	const source = yaml ?? state.doc.yaml;
+	if (!source) {
+		return {
+			valid: false,
+			metrics: {
+				flowStepsTotal: 0,
+				flowStepsLinkedToUseCase: 0,
+				useCasesTotal: 0,
+				useCasesLinkedFromFlow: 0,
+				useCasesWithExceptionBranch: 0,
+				actorsTotal: 0,
+				actorsInUseCases: 0,
+				externalSystemsTotal: 0,
+				externalSystemsInFlows: 0,
+				screensTotal: 0,
+				screensWithStateFlow: 0,
+				deadEndScreenIds: [],
+				requiredFieldsTotal: 0,
+			},
+			domainSignals: [],
+			gaps: [],
+			auditLenses: AUDIT_LENSES,
+		};
+	}
+	const parsed = parseSpecYaml(source);
+	if (!parsed.spec || parsed.issues.length > 0) {
+		return {
+			valid: false,
+			metrics: {
+				flowStepsTotal: 0,
+				flowStepsLinkedToUseCase: 0,
+				useCasesTotal: 0,
+				useCasesLinkedFromFlow: 0,
+				useCasesWithExceptionBranch: 0,
+				actorsTotal: 0,
+				actorsInUseCases: 0,
+				externalSystemsTotal: 0,
+				externalSystemsInFlows: 0,
+				screensTotal: 0,
+				screensWithStateFlow: 0,
+				deadEndScreenIds: [],
+				requiredFieldsTotal: 0,
+			},
+			domainSignals: [],
+			gaps: [],
+			auditLenses: AUDIT_LENSES,
+		};
+	}
+	return analyzeSpecCoverage(parsed.spec);
+}
+
+export function reportFindingsState(
+	specState: StoredSpecState,
+	auditState: StoredAuditState,
+	inputs: Array<{
+		perspective: AuditPerspective;
+		severity: FindingSeverity;
+		title: string;
+		detail: string;
+		missingFlowOrUseCase?: string;
+		targetKeys: string[];
+	}>,
+	createdBy: string,
+	now = new Date().toISOString(),
+): { state: StoredAuditState; added: StoredSpecFinding[] } {
+	if (!inputs.length) {
+		throw new SpecLogicError("invalid", "登録する指摘を1件以上指定してください。");
+	}
+	const findings = [...auditState.findings];
+	const added: StoredSpecFinding[] = [];
+	for (const input of inputs) {
+		const title = input.title.trim();
+		const detail = input.detail.trim();
+		const targetKeys = [...new Set(input.targetKeys.map((k) => k.trim()).filter(Boolean))];
+		if (!title || !detail || !targetKeys.length) {
+			throw new SpecLogicError("invalid", "指摘にはタイトル・詳細・対象キー（または spec:root）が必要です。");
+		}
+		const missingFlowOrUseCase = (input.missingFlowOrUseCase ?? "").trim();
+		const existingIndex = findings.findIndex(
+			(item) => item.status === "open" && item.perspective === input.perspective && item.title === title,
+		);
+		if (existingIndex >= 0) {
+			const current = findings[existingIndex]!;
+			const updated: StoredSpecFinding = {
+				...current,
+				severity: input.severity,
+				detail,
+				missingFlowOrUseCase: missingFlowOrUseCase || current.missingFlowOrUseCase,
+				targetKeys: [...new Set([...current.targetKeys, ...targetKeys])],
+				updatedAt: now,
+			};
+			findings[existingIndex] = updated;
+			added.push(updated);
+			continue;
+		}
+		const created: StoredSpecFinding = {
+			id: randomUUID(),
+			perspective: input.perspective,
+			severity: input.severity,
+			title,
+			detail,
+			missingFlowOrUseCase,
+			targetKeys,
+			status: "open",
+			createdVersionId: specState.doc.currentVersionId,
+			createdBy,
+			createdAt: now,
+			updatedAt: now,
+		};
+		findings.push(created);
+		added.push(created);
+	}
+	return { state: { ...auditState, findings }, added };
+}
+
+export function updateFindingStatusState(
+	auditState: StoredAuditState,
+	input: {
+		findingId: string;
+		status: StoredFindingStatus;
+		resolutionNote?: string;
+		linkedDecisionId?: string;
+		linkedProposalId?: string;
+	},
+	now = new Date().toISOString(),
+): { state: StoredAuditState; finding: StoredSpecFinding } {
+	const index = auditState.findings.findIndex((item) => item.id === input.findingId);
+	if (index < 0) {
+		throw new SpecLogicError("not_found", "指定された指摘は見つかりません。");
+	}
+	const current = auditState.findings[index]!;
+	const updated: StoredSpecFinding = {
+		...current,
+		status: input.status,
+		resolutionNote: input.resolutionNote !== undefined ? input.resolutionNote.trim() : current.resolutionNote,
+		linkedDecisionId: input.linkedDecisionId ?? current.linkedDecisionId,
+		linkedProposalId: input.linkedProposalId ?? current.linkedProposalId,
+		updatedAt: now,
+	};
+	const findings = [...auditState.findings];
+	findings[index] = updated;
+	return { state: { ...auditState, findings }, finding: updated };
+}
+
+export function proposeDecisionState(
+	auditState: StoredAuditState,
+	input: {
+		perspective: AuditPerspective;
+		topic: string;
+		question: string;
+		options: StoredDecisionOption[];
+		recommendedOptionId: string | null;
+		targetKeys: string[];
+		sourceRef?: string;
+		relatedFindingIds?: string[];
+	},
+	proposedBy: string,
+	now = new Date().toISOString(),
+): { state: StoredAuditState; decision: StoredSpecDecision } {
+	const topic = input.topic.trim();
+	const question = input.question.trim();
+	if (!topic || !question) {
+		throw new SpecLogicError("invalid", "論点名と確認したい質問は必須です。");
+	}
+	if (input.options.length < 2) {
+		throw new SpecLogicError("invalid", "決定論点には比較可能な選択肢を2件以上指定してください。");
+	}
+	const optionIds = new Set<string>();
+	const options: StoredDecisionOption[] = input.options.map((opt) => {
+		const id = opt.id.trim();
+		const label = opt.label.trim();
+		const prosCons = opt.prosCons.trim();
+		if (!id || !label || !prosCons) {
+			throw new SpecLogicError("invalid", "各選択肢には id・ラベル・利点/欠点が必要です。");
+		}
+		if (optionIds.has(id)) {
+			throw new SpecLogicError("invalid", `選択肢IDが重複しています: ${id}`);
+		}
+		optionIds.add(id);
+		return { id, label, prosCons };
+	});
+	if (input.recommendedOptionId !== null && !optionIds.has(input.recommendedOptionId)) {
+		throw new SpecLogicError("invalid", `推奨選択肢IDが選択肢に存在しません: ${input.recommendedOptionId}`);
+	}
+	const targetKeys = [...new Set(input.targetKeys.map((k) => k.trim()).filter(Boolean))];
+	if (!targetKeys.length) {
+		throw new SpecLogicError("invalid", "対象キー（または spec:root）を1件以上指定してください。");
+	}
+	const decision: StoredSpecDecision = {
+		id: randomUUID(),
+		perspective: input.perspective,
+		topic,
+		status: "open",
+		question,
+		options,
+		recommendedOptionId: input.recommendedOptionId,
+		chosenOptionId: null,
+		decisionSummary: "",
+		rationale: "",
+		targetKeys,
+		sourceRef: (input.sourceRef ?? "").trim(),
+		relatedFindingIds: [...new Set((input.relatedFindingIds ?? []).filter(Boolean))],
+		relatedProposalId: null,
+		proposedBy,
+		decidedBy: null,
+		createdAt: now,
+		decidedAt: null,
+	};
+	return {
+		state: { ...auditState, decisions: [...auditState.decisions, decision] },
+		decision,
+	};
+}
+
+export function decideTopicState(
+	auditState: StoredAuditState,
+	input: {
+		decisionId: string;
+		status: "decided" | "superseded";
+		chosenOptionId: string | null;
+		decisionSummary: string;
+		rationale: string;
+		relatedProposalId?: string;
+		resolveRelatedFindings?: boolean;
+	},
+	decidedBy: string,
+	now = new Date().toISOString(),
+): { state: StoredAuditState; decision: StoredSpecDecision } {
+	const index = auditState.decisions.findIndex((item) => item.id === input.decisionId);
+	if (index < 0) {
+		throw new SpecLogicError("not_found", "指定された決定論点は見つかりません。");
+	}
+	const current = auditState.decisions[index]!;
+	if (input.chosenOptionId !== null && !current.options.some((opt) => opt.id === input.chosenOptionId)) {
+		throw new SpecLogicError("invalid", `選択されたオプションIDが選択肢に存在しません: ${input.chosenOptionId}`);
+	}
+	const decisionSummary = input.decisionSummary.trim();
+	const rationale = input.rationale.trim();
+	if (!decisionSummary || !rationale) {
+		throw new SpecLogicError("invalid", "決定内容の要約と判断理由（rationale）は必須です。");
+	}
+	const updated: StoredSpecDecision = {
+		...current,
+		status: input.status,
+		chosenOptionId: input.chosenOptionId,
+		decisionSummary,
+		rationale,
+		relatedProposalId: input.relatedProposalId ?? current.relatedProposalId,
+		decidedBy,
+		decidedAt: now,
+	};
+	const decisions = [...auditState.decisions];
+	decisions[index] = updated;
+
+	let findings = auditState.findings;
+	if (input.status === "decided" && input.resolveRelatedFindings !== false && current.relatedFindingIds.length > 0) {
+		const targetIds = new Set(current.relatedFindingIds);
+		findings = auditState.findings.map((finding) =>
+			targetIds.has(finding.id) && finding.status === "open"
+				? {
+						...finding,
+						status: "addressed" as const,
+						linkedDecisionId: updated.id,
+						resolutionNote: finding.resolutionNote || `決定事項「${updated.topic}」で合意`,
+						updatedAt: now,
+					}
+				: finding,
+		);
+	}
+	return { state: { findings, decisions }, decision: updated };
+}
+
+export function buildAuditPrompt(input: {
+	specId: string;
+	focus: "all" | "exception_edge" | "user_journey" | "business_ops" | "legal_compliance";
+	stage?: SpecStage;
+	note?: string;
+	coverage: CoverageReport;
+	openFindingsCount: number;
+	decidedCount: number;
+}): string {
+	const focusLabels: Record<typeof input.focus, string> = {
+		all: "全観点（例外・エッジケース / ユーザ視点 / 業務・運用視点 / 法的・権限・コンプライアンス）",
+		exception_edge: "例外・エッジケース",
+		user_journey: "ユーザ視点で抜けている業務・ユースケース",
+		business_ops: "業務・運用視点で抜けている業務・ユースケース",
+		legal_compliance: "法的・権限・コンプライアンス視点で抜けている業務・ユースケース",
+	};
+	const signals =
+		input.coverage.domainSignals.length > 0
+			? input.coverage.domainSignals.map((s) => `${s.label} (${s.matchedTerms.slice(0, 4).join(", ")})`).join(" / ")
+			: "（特記事項なし／汎用観点で確認）";
+	const lenses =
+		input.focus === "all" ? AUDIT_LENSES : AUDIT_LENSES.filter((lens) => lens.perspective === input.focus);
+	const lensLines = lenses.map((lens) => `- ${lens.subagentName}（${lens.label}）: ${lens.focusPoints.join(" / ")}`);
+	return [
+		`UI 仕様書（spec: \`${input.specId}\`）のヌケモレ・整合性監査を実行してください。`,
+		`- 監査対象観点: ${focusLabels[input.focus]}`,
+		input.stage ? `- 優先確認ステージ: ${input.stage}` : "",
+		input.note?.trim() ? `- ユーザーからの補足・懸念: ${input.note.trim()}` : "",
+		`- 現在の静的カバレッジ: 業務ステップUC紐付 ${input.coverage.metrics.flowStepsLinkedToUseCase}/${input.coverage.metrics.flowStepsTotal}、UC例外分岐 ${input.coverage.metrics.useCasesWithExceptionBranch}/${input.coverage.metrics.useCasesTotal}、静的ギャップ ${input.coverage.gaps.length} 件`,
+		`- 検出されたドメインシグナル: ${signals}`,
+		`- 既存の未対応指摘: ${input.openFindingsCount} 件 / 決定済み事項: ${input.decidedCount} 件`,
+		"",
+		"### 実行手順",
+		`1. \`studio__ui_spec__spec__load\` / \`coverage\` / \`findings\`（action: "list"）/ \`decisions\`（action: "list"）で spec \`${input.specId}\` の最新仕様と既存決定を確認する（決定済み事項との矛盾も必ず確認）。`,
+		input.focus === "all"
+			? "2. `pi__subagents__tools__spawn` が利用可能な場合は、以下の4観点ごとに `once: true` と JSON `schema` 付きで並列サブエージェントを起動し、単一プロンプトでの見落としを防ぐ（利用不可の場合は直接実行）:"
+			: "2. 以下の重点観点に沿って、現行仕様で欠落している業務フロー・ユースケース・例外処理・法的要件を深掘りする:",
+		...lensLines,
+		'3. 発見したヌケモレは `studio__ui_spec__spec__findings`（`action: "report"`）で登録する。各指摘には必ず `missingFlowOrUseCase` に「補うべき業務フローまたはユースケースの具体案」を記載し、全体欠落は `targetKeys: ["spec:root"]` を使う。',
+		'4. 方針判断が必要な重要な未決論点は `studio__ui_spec__spec__decisions`（`action: "propose"`）で2案以上の選択肢＋利点/欠点＋推奨案を登録し、最重要な論点を `pi__things__workspace__ask` の選択カードでユーザーへ質問する。',
+		"5. ユーザーが質問に回答したら、正規YAMLを直接編集せず `proposal_preview` + `proposal_create` で仕様案を起票する（決定の確定と仕様案の承認は人間専用）。",
+	]
+		.filter(Boolean)
+		.join("\n");
 }

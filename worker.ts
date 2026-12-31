@@ -1,8 +1,9 @@
 // Worker facet for UI Spec Studio (`studio.ui-spec`):
 // - Exposes switchable agent tools via `switchedTools` + `switchesTools` (`SpecToolsKind`).
-// - Agents can read, validate, render, inspect versions, preview/draft proposals, and review.
-// - Canonical edits and proposal approvals remain human-only (`edit` tick has `for: "people"`).
-// - Registers `@`-mention expansion for `SpecKind` Things.
+// - Agents can read, validate, analyze coverage, render, inspect versions, report findings,
+//   propose decisions, preview/draft proposals, and review.
+// - Canonical edits, proposal approvals, audit triggers, and final decisions are human-only (`for: "people"`).
+// - Registers `@`-mention expansion including active decided topics and open finding counts.
 
 import {
 	agentKind,
@@ -38,10 +39,15 @@ import {
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { type Budget, thingMention } from "@earendil-works/pi-roam/v1/worker/mentions";
 import {
+	AuditPerspectiveSchema,
 	CompareVersionsResultSchema,
+	CoverageReportSchema,
 	CreateProposalResultSchema,
+	DecisionOptionInputSchema,
+	DecisionStatusSchema,
 	ElementDecisionSchema,
 	ElementReviewSchema,
+	FindingStatusSchema,
 	FlowDiagramKindSchema,
 	MAX_YAML_SIZE,
 	PreviewProposalResultSchema,
@@ -51,7 +57,10 @@ import {
 	ReviewDecisionSchema,
 	ReviewStageSchema,
 	SPEC_SWITCHES,
+	SpecDecisionSchema,
 	SpecDocStateSchema,
+	SpecFindingInputSchema,
+	SpecFindingSchema,
 	SpecId,
 	SpecKind,
 	SpecProposalSummarySchema,
@@ -67,12 +76,13 @@ const SPEC_FROM = `\`spec\` from ${agentTool(Workspace.name, "things")} or a mak
 
 const SPEC_NAMESPACE = {
 	name: agentKind(SpecKind.name),
-	description: "UI Spec Studio: structured YAML 2.0/2.1 UI specifications, diagrams, versions, and AI proposals.",
+	description:
+		"UI Spec Studio: structured YAML 2.0/2.1 UI specs, coverage/gap audits, findings, decision logs, diagrams, and AI proposals.",
 };
 
 // Kept under code mode's 400-character namespace instruction limit.
 const SPEC_INSTRUCTIONS =
-	"Create a spec with make, then show it with open. Draft initial 2.0 skeletons via proposal_preview (baseVersionId: null) + bootstrap, and later changes via proposal_preview + proposal_create with cited sources covering every changed target key. Canonical edits and proposal approvals are human-only.";
+	"Use make then open. Run coverage + findings/decisions to audit gaps (exceptions, user, ops, legal) and propose choices; ask people via pi__things__workspace__ask. Draft 2.0 via proposal_preview + bootstrap, changes via proposal_preview + proposal_create. Canonical edits, approvals, and final decisions are human-only.";
 
 const ENCODER = new TextEncoder();
 
@@ -95,17 +105,35 @@ async function expandSpecMention(spec: Reference<typeof SpecKind.contract>, budg
 	if (read === undefined) return { kind: "unavailable" } as const;
 	const doc = await read.loadDoc({}, ctx);
 	const proposals = read.proposals.value;
+	const findings = read.findings.value;
+	const decisions = read.decisions.value;
 	const pending = proposals.filter((p) => p.status === "proposed").length;
-	const head = `UI Spec (review: ${doc.reviewStatus}, version: ${doc.currentVersionId ?? "none"}, pending proposals: ${pending})`;
+	const openFindings = findings.filter((f) => f.status === "open");
+	const blockerCount = openFindings.filter((f) => f.severity === "blocker").length;
+	const openDecisions = decisions.filter((d) => d.status === "open").length;
+	const decided = decisions.filter((d) => d.status === "decided").slice(0, 10);
+
+	const headParts = [
+		`UI Spec (review: ${doc.reviewStatus}, version: ${doc.currentVersionId ?? "none"}, pending proposals: ${pending}, open findings: ${openFindings.length} (blockers: ${blockerCount}), open decisions: ${openDecisions}, decided: ${decisions.filter((d) => d.status === "decided").length})`,
+	];
+	if (decided.length > 0) {
+		headParts.push("Active decisions:");
+		for (const item of decided) {
+			headParts.push(`- [決定済み] ${item.topic}: ${item.decisionSummary}`);
+		}
+	}
+	const head = headParts.join("\n");
+
 	if (!doc.yaml) {
 		return { kind: "expanded", content: [{ type: "text" as const, text: `${head}\n(empty)` }] } as const;
 	}
 	const lines = doc.yaml.split("\n");
 	const kept: string[] = [];
 	let bytes = ENCODER.encode(head).length;
+	const usedLines = headParts.length;
 	for (const line of lines) {
 		bytes += ENCODER.encode(line).length + 1;
-		if (bytes > budget.bytes || kept.length === budget.lines - 1) break;
+		if (bytes > budget.bytes || usedLines + kept.length >= budget.lines - 1) break;
 		kept.push(line);
 	}
 	const content = [{ type: "text" as const, text: `${head}\n${kept.join("\n")}` }];
@@ -119,6 +147,7 @@ function buildTools(session: SessionId) {
 		makeTool(session),
 		loadTool(),
 		validateTool(),
+		coverageTool(),
 		renderWireframeTool(),
 		renderFlowTool(),
 		versionsTool(),
@@ -127,6 +156,8 @@ function buildTools(session: SessionId) {
 		proposalCreateTool(),
 		proposalsTool(),
 		reviewTool(),
+		findingsTool(),
+		decisionsTool(),
 	];
 }
 
@@ -184,6 +215,23 @@ function validateTool() {
 			answered(
 				await chord(
 					async (ctx) => (await getThingWith(SpecKind, spec, "read", ctx)).validateYaml({ yaml }, ctx),
+					context,
+				),
+			),
+	});
+}
+
+function coverageTool() {
+	return defineTool({
+		name: agentTool(SpecKind.name, "coverage"),
+		description: `Runs deterministic gap analysis (exception branches, user lifecycle, dead-end screens, ops handoffs, legal/domain signals) and returns 4 audit lens rubrics (${SPEC_FROM}).`,
+		parameters: obj({ spec: SpecId, yaml: opt(str({ max: MAX_YAML_SIZE })) }),
+		structuredOutputSchema: CoverageReportSchema,
+		replay: "safe",
+		execute: async ({ spec, yaml }, _api, context) =>
+			answered(
+				await chord(
+					async (ctx) => (await getThingWith(SpecKind, spec, "read", ctx)).analyzeCoverage({ yaml }, ctx),
 					context,
 				),
 			),
@@ -395,6 +443,104 @@ function reviewTool() {
 							comment: args.comment,
 							stage: args.stage,
 							expectedUpdatedAt: args.expectedUpdatedAt,
+						},
+						ctx,
+					);
+				}, context),
+			),
+	});
+}
+
+function findingsTool() {
+	return defineTool({
+		name: agentTool(SpecKind.name, "findings"),
+		description: `Lists (\`action: "list"\`), reports (\`"report"\`), or updates status (\`"resolve"\`, \`"dismiss"\`, \`"reopen"\`) of multi-perspective gap findings (${SPEC_FROM}). Use targetKeys: ["spec:root"] for missing whole flows or use cases.`,
+		parameters: obj({
+			spec: SpecId,
+			action: oneOf("list", "report", "resolve", "dismiss", "reopen"),
+			status: opt(FindingStatusSchema),
+			perspective: opt(AuditPerspectiveSchema),
+			findings: opt(arr(SpecFindingInputSchema, { min: 1, max: 30 })),
+			findingId: opt(str()),
+			resolutionNote: opt(str({ max: 2000 })),
+			linkedDecisionId: opt(str()),
+			linkedProposalId: opt(str()),
+		}),
+		structuredOutputSchema: union([
+			obj({ findings: arr(SpecFindingSchema) }),
+			obj({ added: arr(SpecFindingSchema) }),
+			SpecFindingSchema,
+		]),
+		execute: async (args, _api, context) =>
+			answered(
+				await chord(async (ctx) => {
+					if (args.action === "list") {
+						const ref = await getThingWith(SpecKind, args.spec, "read", ctx);
+						const list = ref.findings.value.filter(
+							(item) =>
+								(!args.status || item.status === args.status) &&
+								(!args.perspective || item.perspective === args.perspective),
+						);
+						return { findings: list };
+					}
+					const ref = await getThingWith(SpecKind, args.spec, "review", ctx);
+					if (args.action === "report") {
+						return ref.reportFindings({ findings: args.findings ?? [] }, ctx);
+					}
+					const nextStatus =
+						args.action === "resolve" ? "addressed" : args.action === "dismiss" ? "dismissed" : "open";
+					return ref.updateFindingStatus(
+						{
+							findingId: args.findingId ?? "",
+							status: nextStatus,
+							resolutionNote: args.resolutionNote,
+							linkedDecisionId: args.linkedDecisionId,
+							linkedProposalId: args.linkedProposalId,
+						},
+						ctx,
+					);
+				}, context),
+			),
+	});
+}
+
+function decisionsTool() {
+	return defineTool({
+		name: agentTool(SpecKind.name, "decisions"),
+		description: `Lists (\`action: "list"\`) or proposes an open decision topic with 2+ options (\`action: "propose"\`) in the Decision Log (${SPEC_FROM}). Finalizing decisions is human-only; ask people with pi__things__workspace__ask.`,
+		parameters: obj({
+			spec: SpecId,
+			action: oneOf("list", "propose"),
+			status: opt(DecisionStatusSchema),
+			perspective: opt(AuditPerspectiveSchema),
+			topic: opt(str({ min: 1, max: 300 })),
+			question: opt(str({ min: 1, max: 2000 })),
+			options: opt(arr(DecisionOptionInputSchema, { min: 2, max: 10 })),
+			recommendedOptionId: opt(union([str(), nul()])),
+			targetKeys: opt(arr(str({ min: 1 }), { min: 1, max: 50 })),
+			sourceRef: opt(str({ max: 500 })),
+			relatedFindingIds: opt(arr(str(), { max: 30 })),
+		}),
+		structuredOutputSchema: union([obj({ decisions: arr(SpecDecisionSchema) }), SpecDecisionSchema]),
+		execute: async (args, _api, context) =>
+			answered(
+				await chord(async (ctx) => {
+					if (args.action === "list") {
+						const ref = await getThingWith(SpecKind, args.spec, "read", ctx);
+						const list = ref.decisions.value.filter((item) => !args.status || item.status === args.status);
+						return { decisions: list };
+					}
+					const ref = await getThingWith(SpecKind, args.spec, "propose", ctx);
+					return ref.proposeDecision(
+						{
+							perspective: args.perspective ?? "business_ops",
+							topic: args.topic ?? "",
+							question: args.question ?? "",
+							options: args.options ?? [],
+							recommendedOptionId: args.recommendedOptionId ?? null,
+							targetKeys: args.targetKeys ?? ["spec:root"],
+							sourceRef: args.sourceRef,
+							relatedFindingIds: args.relatedFindingIds,
 						},
 						ctx,
 					);
