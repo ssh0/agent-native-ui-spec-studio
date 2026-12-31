@@ -526,6 +526,15 @@ it("renders UI Spec Studio Plan B workflow, styled BPMN/Mermaid diagrams, dark m
 			{ principal: { kind: "worker", session: agentSession } },
 		);
 
+		// Verify context-mining & collaborative Canvas export strip inside `~audit`
+		await page.browser.evaluate('document.querySelector(".spec-audit-tool-strip")?.scrollIntoView({ block: "end" })');
+		await page.browser.wait('document.body.innerText.includes("会話履歴・過去セッションからの決定マイニング")');
+		await page.browser.wait('document.body.innerText.includes("Canvas 俯瞰・選択肢比較ボード")');
+		await page.browser.click('section[aria-label="Canvas 俯瞰・選択肢比較ボード"] button');
+		await page.browser.wait('document.body.innerText.includes("仕様俯瞰・ギャップマップ")');
+		await page.browser.evaluate('document.querySelector(".spec-audit-tool-strip")?.scrollIntoView({ block: "end" })');
+		await shot("09-audit-context-and-canvas.png");
+
 		// Shot 7: Mode tab 3 — AI Proposals (~proposals) diff view & human apply
 		await page.browser.wait('document.body.innerText.includes("AI 仕様案 (1)")');
 		await page.browser.click("nav.spec-mode-tabs button:nth-child(3)");

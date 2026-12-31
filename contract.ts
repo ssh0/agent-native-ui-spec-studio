@@ -347,6 +347,46 @@ export type FindingStatus = Static<typeof FindingStatusSchema>;
 export type DecisionStatus = Static<typeof DecisionStatusSchema>;
 export type CoverageReportItem = Static<typeof CoverageReportSchema>;
 
+export const TranscriptSearchHitSchema = obj({
+	session: str(),
+	conversation: str(),
+	entry: int(),
+	role: oneOf("assistant", "user"),
+	messageAt: int(),
+	snippet: str(),
+	sessionTitle: str(),
+});
+
+export const SearchPastDiscussionsResultSchema = obj({
+	available: bool(),
+	query: str(),
+	hits: arr(TranscriptSearchHitSchema),
+});
+
+export const CanvasDiagramModeSchema = oneOf("overview", "decisions");
+
+export const SpecCanvasBoardSchema = obj({
+	boardId: str(),
+	workspaceId: str(),
+	mode: CanvasDiagramModeSchema,
+	title: str(),
+	itemCount: int(),
+	createdBy: str(),
+	createdAt: str(),
+});
+
+export const ExportCanvasBoardResultSchema = obj({
+	boardId: str(),
+	title: str(),
+	itemCount: int(),
+});
+
+export type TranscriptSearchHitItem = Static<typeof TranscriptSearchHitSchema>;
+export type SearchPastDiscussionsResult = Static<typeof SearchPastDiscussionsResultSchema>;
+export type CanvasDiagramMode = Static<typeof CanvasDiagramModeSchema>;
+export type SpecCanvasBoardItem = Static<typeof SpecCanvasBoardSchema>;
+export type ExportCanvasBoardResult = Static<typeof ExportCanvasBoardResultSchema>;
+
 /** A UI Specification document Thing (`studio.ui-spec.spec`). */
 export const SpecKind = uiSpecPlugin.thing("spec", {
 	version: 1,
@@ -357,6 +397,7 @@ export const SpecKind = uiSpecPlugin.thing("spec", {
 		proposals: arr(SpecProposalSummarySchema),
 		findings: arr(SpecFindingSchema),
 		decisions: arr(SpecDecisionSchema),
+		canvasBoards: arr(SpecCanvasBoardSchema),
 	},
 	methods: {
 		/** Returns the current canonical document and review metadata. */
@@ -438,12 +479,37 @@ export const SpecKind = uiSpecPlugin.thing("spec", {
 		),
 		/** Adds an open decision topic with compared options for human confirmation. */
 		proposeDecision: method(ProposeDecisionArgsSchema, SpecDecisionSchema),
+		/** Searches past accessible session transcripts via `pi.search` for decision mining. */
+		searchPastDiscussions: method(
+			obj({
+				query: opt(str({ max: 300 })),
+				limit: opt(int({ min: 1, max: 20 })),
+			}),
+			SearchPastDiscussionsResultSchema,
+		),
+		/** Exports an overview or decision-comparison diagram to a collaborative `pi.canvas` board. */
+		exportCanvasBoard: method(
+			obj({
+				mode: CanvasDiagramModeSchema,
+				decisionId: opt(str({ max: 200 })),
+				title: opt(str({ max: 200 })),
+			}),
+			ExportCanvasBoardResultSchema,
+		),
 		/** Human-only: starts a multi-perspective AI gap audit in the current session. */
 		requestAudit: method(
 			obj({
 				focus: AuditFocusSchema,
 				stage: opt(ReviewStageSchema),
 				note: opt(str({ max: 2000 })),
+			}),
+			obj({ sent: bool(), sessionId: str() }),
+		),
+		/** Human-only: asks the session agent to mine past conversation history for unrecorded decisions. */
+		requestContextMining: method(
+			obj({
+				query: opt(str({ max: 300 })),
+				note: opt(str({ max: 1000 })),
 			}),
 			obj({ sent: bool(), sessionId: str() }),
 		),
@@ -482,9 +548,11 @@ export const SpecKind = uiSpecPlugin.thing("spec", {
 				"proposals",
 				"findings",
 				"decisions",
+				"canvasBoards",
 				"loadDoc",
 				"validateYaml",
 				"analyzeCoverage",
+				"searchPastDiscussions",
 				"renderWireframe",
 				"renderFlow",
 				"generatedLists",
@@ -497,7 +565,7 @@ export const SpecKind = uiSpecPlugin.thing("spec", {
 		},
 		propose: {
 			label: messages.message("tickPropose"),
-			gives: ["read", "createProposal", "proposeDecision"],
+			gives: ["read", "createProposal", "proposeDecision", "exportCanvasBoard"],
 			atLeast: participant,
 		},
 		review: {
@@ -508,7 +576,7 @@ export const SpecKind = uiSpecPlugin.thing("spec", {
 		audit: {
 			label: messages.message("tickAudit"),
 			for: "people",
-			gives: ["read", "requestAudit"],
+			gives: ["read", "requestAudit", "requestContextMining"],
 			atLeast: participant,
 		},
 		edit: {
@@ -550,7 +618,45 @@ export const SPEC_SWITCHES_V1 = [
 	"review",
 ] as const;
 
-/** Agent tool switches exposed per Place for UI Spec Studio (v2 adds audit/decision tools). */
+/** Original v2 switch list kept for store migration tests. */
+export const SPEC_SWITCHES_V2 = [
+	"make",
+	"load",
+	"validate",
+	"coverage",
+	"render_wireframe",
+	"render_flow",
+	"versions",
+	"proposal_preview",
+	"bootstrap",
+	"proposal_create",
+	"proposals",
+	"review",
+	"findings",
+	"decisions",
+] as const;
+
+/** Original v3 switch list kept for store migration tests. */
+export const SPEC_SWITCHES_V3 = [
+	"make",
+	"load",
+	"validate",
+	"coverage",
+	"render_wireframe",
+	"render_flow",
+	"versions",
+	"proposal_preview",
+	"bootstrap",
+	"proposal_create",
+	"proposals",
+	"review",
+	"findings",
+	"decisions",
+	"drift",
+	"canvas",
+] as const;
+
+/** Agent tool switches exposed per Place for UI Spec Studio (v4 keeps specification-only canvas tool). */
 export const SPEC_SWITCHES = [
 	"make",
 	"load",
@@ -566,6 +672,7 @@ export const SPEC_SWITCHES = [
 	"review",
 	"findings",
 	"decisions",
+	"canvas",
 ] as const;
 
 /** Per-place switch set controlling which UI Spec tools agents receive. */

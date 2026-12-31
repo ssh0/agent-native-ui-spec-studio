@@ -604,3 +604,38 @@ export function analyzeSpecCoverage(spec: UiSpec): CoverageReport {
 		auditLenses: AUDIT_LENSES,
 	};
 }
+
+function compactQueryPhrase(text: string): string {
+	const cleaned = text.trim().replace(/[。．！？!?、,]+$/g, "");
+	return cleaned.length > 28 ? cleaned.slice(0, 28) : cleaned;
+}
+
+/** Suggests up to 6 deduplicated specification search phrases for past-chat / cross-session mining. */
+export function suggestContextQueries(
+	spec: UiSpec | undefined,
+	decisions: ReadonlyArray<{ topic: string; status: string }>,
+	findings: ReadonlyArray<{ title: string; status: string }>,
+): string[] {
+	const candidates: string[] = [];
+	for (const decision of decisions) {
+		if (decision.status === "open") candidates.push(compactQueryPhrase(decision.topic));
+	}
+	for (const finding of findings) {
+		if (finding.status === "open") candidates.push(compactQueryPhrase(finding.title));
+	}
+	if (spec) {
+		candidates.push(compactQueryPhrase(spec.title));
+		for (const useCase of spec.useCases) candidates.push(compactQueryPhrase(useCase.title));
+		for (const flow of spec.flows) candidates.push(compactQueryPhrase(flow.title));
+		for (const entity of spec.domain.entities) candidates.push(compactQueryPhrase(entity.title));
+	}
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const item of candidates) {
+		if (!item || seen.has(item)) continue;
+		seen.add(item);
+		out.push(item);
+		if (out.length >= 6) break;
+	}
+	return out;
+}

@@ -35,7 +35,7 @@ import { Note, SourceEditor } from "./spec-editor-ui.tsx";
 import type { SpecRouteState, SpecTab } from "./spec-route.ts";
 import { StageContent, sectionValue } from "./stage-content.tsx";
 
-export const SPEC_VIEW_READ = ["doc", "versions", "proposals", "findings", "decisions"] as const;
+export const SPEC_VIEW_READ = ["doc", "versions", "proposals", "findings", "decisions", "canvasBoards"] as const;
 
 const statusLabels: Record<string, string> = {
 	draft: "下書き",
@@ -72,7 +72,7 @@ export function SpecStudioScreen({
 	held,
 	route,
 }: ThingViewProps<typeof SpecKind, typeof SPEC_VIEW_READ, SpecRouteState>) {
-	const { doc, versions, proposals, findings, decisions } = held.data;
+	const { doc, versions, proposals, findings, decisions, canvasBoards } = held.data;
 	const action = useAction(held);
 	const canEdit = held.can.edit !== undefined;
 	const canReview = held.can.review !== undefined;
@@ -139,7 +139,9 @@ export function SpecStudioScreen({
 					doc={doc}
 					findings={findings}
 					decisions={decisions}
+					canvasBoards={canvasBoards}
 					can={{
+						read: held.can.read,
 						audit: held.can.audit,
 						review: held.can.review,
 						propose: held.can.propose,

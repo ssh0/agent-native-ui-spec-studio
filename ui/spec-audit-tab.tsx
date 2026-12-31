@@ -1,19 +1,26 @@
 // Gap Audit & Structured Decision Log tab (`~audit`) for UI Spec Studio.
 // Zero inline styles to satisfy Pi Roam's strict style-src 'self' CSP.
 
+import type { ThingId } from "@earendil-works/pi-roam/v1";
 import type { useAction } from "@earendil-works/pi-roam/v1/web";
+import { useSessionSide } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useMemo, useState } from "react";
 import type {
 	AuditFocus,
 	AuditPerspective,
+	CanvasDiagramMode,
 	DecisionStatus,
+	ExportCanvasBoardResult,
 	FindingSeverity,
 	FindingStatus,
+	SearchPastDiscussionsResult,
+	SpecCanvasBoardItem,
 	SpecDecisionItem,
 	SpecDocState,
 	SpecFindingItem,
+	TranscriptSearchHitItem,
 } from "../contract.ts";
-import { analyzeSpecCoverage, type CoverageGap } from "../shared/spec-coverage.ts";
+import { analyzeSpecCoverage, type CoverageGap, suggestContextQueries } from "../shared/spec-coverage.ts";
 import { parseSpecYaml } from "../shared/spec-utils.ts";
 import { Button } from "./primitives.tsx";
 
@@ -59,9 +66,19 @@ const formatDate = (value: string | null) => {
 };
 
 export type AuditCan = {
+	read?: {
+		searchPastDiscussions: (
+			args: { query?: string; limit?: number },
+			ctx: Parameters<Parameters<ReturnType<typeof useAction>["run"]>[0]>[0],
+		) => Promise<SearchPastDiscussionsResult>;
+	};
 	audit?: {
 		requestAudit: (
 			args: { focus: AuditFocus; note?: string },
+			ctx: Parameters<Parameters<ReturnType<typeof useAction>["run"]>[0]>[0],
+		) => Promise<{ sent: boolean; sessionId: string }>;
+		requestContextMining: (
+			args: { query?: string; note?: string },
 			ctx: Parameters<Parameters<ReturnType<typeof useAction>["run"]>[0]>[0],
 		) => Promise<{ sent: boolean; sessionId: string }>;
 	};
@@ -102,6 +119,10 @@ export type AuditCan = {
 			},
 			ctx: Parameters<Parameters<ReturnType<typeof useAction>["run"]>[0]>[0],
 		) => Promise<SpecDecisionItem>;
+		exportCanvasBoard?: (
+			args: { mode: CanvasDiagramMode; decisionId?: string; title?: string },
+			ctx: Parameters<Parameters<ReturnType<typeof useAction>["run"]>[0]>[0],
+		) => Promise<ExportCanvasBoardResult>;
 	};
 	edit?: {
 		decideTopic: (
@@ -150,18 +171,25 @@ export function AuditAndDecisionsTab({
 	doc,
 	findings,
 	decisions,
+	canvasBoards,
 	can,
 	action,
 }: {
 	doc: SpecDocState;
 	findings: SpecFindingItem[];
 	decisions: SpecDecisionItem[];
+	canvasBoards: SpecCanvasBoardItem[];
 	can: AuditCan;
 	action: ReturnType<typeof useAction>;
 }) {
+	const side = useSessionSide();
 	const [focus, setFocus] = useState<AuditFocus>("all");
 	const [auditNote, setAuditNote] = useState("");
 	const [auditBanner, setAuditBanner] = useState("");
+
+	const [searchQuery, setSearchQuery] = useState("");
+	const [miningNote, setMiningNote] = useState("");
+	const [searchResult, setSearchResult] = useState<SearchPastDiscussionsResult | null>(null);
 
 	const [perspectiveFilter, setPerspectiveFilter] = useState<"all" | AuditPerspective>("all");
 	const [findingStatusFilter, setFindingStatusFilter] = useState<"all" | FindingStatus>("open");
@@ -170,12 +198,17 @@ export function AuditAndDecisionsTab({
 	const [showNewDecision, setShowNewDecision] = useState(false);
 	const [draft, setDraft] = useState<NewDecisionDraft>(EMPTY_DRAFT);
 
-	const coverage = useMemo(() => {
-		if (!doc.yaml) return null;
+	const parsedSpec = useMemo(() => {
+		if (!doc.yaml) return undefined;
 		const parsed = parseSpecYaml(doc.yaml);
-		if (!parsed.spec || parsed.issues.length > 0) return null;
-		return analyzeSpecCoverage(parsed.spec);
+		return parsed.spec && parsed.issues.length === 0 ? parsed.spec : undefined;
 	}, [doc.yaml]);
+
+	const coverage = useMemo(() => (parsedSpec ? analyzeSpecCoverage(parsedSpec) : null), [parsedSpec]);
+	const suggestedQueries = useMemo(
+		() => suggestContextQueries(parsedSpec, decisions, findings),
+		[parsedSpec, decisions, findings],
+	);
 
 	const filteredFindings = useMemo(
 		() =>
@@ -200,6 +233,66 @@ export function AuditAndDecisionsTab({
 	const openFindingsCount = findings.filter((f) => f.status === "open").length;
 	const openDecisionsCount = decisions.filter((d) => d.status === "open").length;
 	const decidedCount = decisions.filter((d) => d.status === "decided").length;
+
+	const runCrossSessionSearch = async (overrideQuery?: string) => {
+		const read = can.read;
+		if (!read) return;
+		const q = (overrideQuery ?? searchQuery).trim() || suggestedQueries[0] || "";
+		if (!q) return;
+		setSearchQuery(q);
+		setAuditBanner("");
+		const res = await action.run((ctx) => read.searchPastDiscussions({ query: q, limit: 10 }, ctx));
+		if (res.kind === "done") {
+			setSearchResult(res.value);
+			if (!res.value.available) {
+				setAuditBanner("過去セッション横断検索（pi.search）はこの環境または権限では利用できません。");
+			}
+		}
+	};
+
+	const triggerContextMining = async () => {
+		const audit = can.audit;
+		if (!audit) return;
+		setAuditBanner("");
+		const res = await action.run((ctx) =>
+			audit.requestContextMining(
+				{ query: searchQuery.trim() || undefined, note: miningNote.trim() || undefined },
+				ctx,
+			),
+		);
+		if (res.kind === "done") {
+			setAuditBanner("会話履歴からの決定事項・矛盾マイニングをセッションのエージェントへ依頼しました。");
+			setMiningNote("");
+		}
+	};
+
+	const openDecisionFromHit = (hit: TranscriptSearchHitItem) => {
+		setDraft({
+			...EMPTY_DRAFT,
+			perspective: "consistency",
+			topic: hit.sessionTitle ? `${hit.sessionTitle}での合意事項` : "過去チャットで見つかった論点",
+			question: hit.snippet.slice(0, 600),
+			optionALabel: "仕様・決定台帳へ反映する",
+			optionAProsCons: "過去合意との齟齬を解消できる",
+			optionBLabel: "現行仕様を優先し見送る",
+			optionBProsCons: "変更コストを抑えられる（理由記録が必要）",
+			recommended: "a",
+			targetKeys: "spec:root",
+			sourceRef: `session/${hit.session}/entry-${hit.entry}`,
+		});
+		setShowNewDecision(true);
+	};
+
+	const exportCanvas = async (mode: CanvasDiagramMode) => {
+		const propose = can.propose;
+		if (!propose?.exportCanvasBoard) return;
+		setAuditBanner("");
+		const res = await action.run((ctx) => propose.exportCanvasBoard!({ mode }, ctx));
+		if (res.kind === "done") {
+			setAuditBanner(`Canvas ボード「${res.value.title}」（${res.value.itemCount}要素）を作成しました。`);
+			side?.open(res.value.boardId as ThingId);
+		}
+	};
 
 	const triggerAudit = async () => {
 		const audit = can.audit;
@@ -698,8 +791,159 @@ export function AuditAndDecisionsTab({
 									decision={decision}
 									canEdit={Boolean(can.edit)}
 									edit={can.edit}
+									exportCanvasBoard={can.propose?.exportCanvasBoard}
+									onCanvasNotice={(text) => setAuditBanner(text)}
 									action={action}
 								/>
+							))}
+						</ul>
+					)}
+				</section>
+			</div>
+
+			<div className="spec-audit-tool-strip">
+				<section className="spec-audit-launcher" aria-label="会話履歴からの決定マイニング">
+					<div>
+						<h2>会話履歴・過去セッションからの決定マイニング</h2>
+						<p className="spec-muted">
+							コンパクション前の会話や別セッションを検索し、仕様・決定台帳に未反映の合意や矛盾を抽出します（pi.context
+							/ pi.search）。
+						</p>
+					</div>
+					<div className="spec-form-grid">
+						<label className="spec-field">
+							<span>検索キーワード</span>
+							<input
+								className="spec-input"
+								value={searchQuery}
+								placeholder="例: 返金 / 個人情報 / タイムアウト"
+								onChange={(event) => setSearchQuery(event.currentTarget.value)}
+							/>
+						</label>
+						<label className="spec-field">
+							<span>マイニング補足（任意）</span>
+							<input
+								className="spec-input"
+								value={miningNote}
+								placeholder="例: 却下理由や前提条件も拾いたい"
+								onChange={(event) => setMiningNote(event.currentTarget.value)}
+							/>
+						</label>
+					</div>
+					<div className="spec-proposal-actions">
+						<Button
+							variant="outline"
+							size="sm"
+							disabled={!can.read || action.pending}
+							onClick={() => void runCrossSessionSearch()}
+						>
+							過去セッション横断検索
+						</Button>
+						<Button size="sm" disabled={!can.audit || action.pending} onClick={() => void triggerContextMining()}>
+							会話履歴から決定・前提を抽出
+						</Button>
+					</div>
+					{suggestedQueries.length > 0 && (
+						<div className="spec-domain-signals">
+							<strong>推奨検索語:</strong>
+							{suggestedQueries.map((term) => (
+								<button
+									key={term}
+									type="button"
+									className="spec-signal-chip spec-chip-btn"
+									onClick={() => void runCrossSessionSearch(term)}
+								>
+									{term}
+								</button>
+							))}
+						</div>
+					)}
+					{searchResult && (
+						<div className="spec-search-results">
+							<p className="spec-muted">
+								「{searchResult.query}」の検索結果: {searchResult.hits.length}件
+								{!searchResult.available ? "（検索サービス未接続）" : ""}
+							</p>
+							{searchResult.hits.length > 0 && (
+								<ul className="spec-card-list">
+									{searchResult.hits.map((hit) => (
+										<li key={`${hit.session}-${hit.entry}`} className="spec-finding-card">
+											<div className="spec-badge-row">
+												<span className="spec-status">{hit.sessionTitle || hit.session.slice(0, 8)}</span>
+												<span className="spec-status">{hit.role === "user" ? "ユーザー" : "AI"}</span>
+												<span className="spec-muted">
+													{formatDate(new Date(hit.messageAt).toISOString())}
+												</span>
+											</div>
+											<p className="spec-hit-snippet">{hit.snippet}</p>
+											<div className="spec-meta-line">
+												<code>
+													session/{hit.session}/entry-{hit.entry}
+												</code>
+												{can.propose && (
+													<Button variant="outline" size="sm" onClick={() => openDecisionFromHit(hit)}>
+														この会話から決定論点を起票
+													</Button>
+												)}
+											</div>
+										</li>
+									))}
+								</ul>
+							)}
+						</div>
+					)}
+				</section>
+
+				<section className="spec-audit-launcher" aria-label="Canvas 俯瞰・選択肢比較ボード">
+					<div>
+						<h2>Canvas 俯瞰・選択肢比較ボード（pi.canvas）</h2>
+						<p className="spec-muted">
+							画面遷移・未対応指摘や決定論点の選択肢A/Bトレードオフを共有 Canvas に展開し、コメント後に「Send to
+							agent」で仕様案へ反映できます。
+						</p>
+					</div>
+					<div className="spec-proposal-actions">
+						<Button
+							size="sm"
+							disabled={!can.propose?.exportCanvasBoard || action.pending}
+							onClick={() => void exportCanvas("overview")}
+						>
+							仕様俯瞰・ギャップマップを Canvas に生成
+						</Button>
+						<Button
+							variant="outline"
+							size="sm"
+							disabled={!can.propose?.exportCanvasBoard || action.pending}
+							onClick={() => void exportCanvas("decisions")}
+						>
+							決定論点の選択肢比較を Canvas に生成
+						</Button>
+					</div>
+					{canvasBoards.length === 0 ? (
+						<p className="spec-muted">まだ Canvas ボードは生成されていません。</p>
+					) : (
+						<ul className="spec-gap-list">
+							{canvasBoards.map((board) => (
+								<li key={board.boardId} className="spec-gap-row">
+									<div>
+										<div className="spec-badge-row">
+											<span className="spec-status">
+												{board.mode === "overview" ? "俯瞰マップ" : "決定比較"}
+											</span>
+											<strong>{board.title}</strong>
+											<span className="spec-muted">{board.itemCount} 要素</span>
+										</div>
+										<div className="spec-meta-line">
+											<span>作成: {formatDate(board.createdAt)}</span>
+											<code>{board.boardId.slice(0, 8)}</code>
+										</div>
+									</div>
+									{side && (
+										<Button variant="outline" size="sm" onClick={() => side.open(board.boardId as ThingId)}>
+											横にボードを開く
+										</Button>
+									)}
+								</li>
 							))}
 						</ul>
 					)}
@@ -713,13 +957,18 @@ function DecisionCard({
 	decision,
 	canEdit,
 	edit,
+	exportCanvasBoard,
+	onCanvasNotice,
 	action,
 }: {
 	decision: SpecDecisionItem;
 	canEdit: boolean;
 	edit: AuditCan["edit"];
+	exportCanvasBoard?: NonNullable<AuditCan["propose"]>["exportCanvasBoard"];
+	onCanvasNotice: (text: string) => void;
 	action: ReturnType<typeof useAction>;
 }) {
+	const side = useSessionSide();
 	const initialOption = decision.chosenOptionId ?? decision.recommendedOptionId ?? decision.options[0]?.id ?? "";
 	const [chosenOptionId, setChosenOptionId] = useState(initialOption);
 	const [summary, setSummary] = useState(
@@ -858,6 +1107,24 @@ function DecisionCard({
 			<div className="spec-meta-line">
 				<code>{decision.targetKeys.join(", ")}</code>
 				{decision.sourceRef && <span>出典: {decision.sourceRef}</span>}
+				{exportCanvasBoard && (
+					<Button
+						variant="outline"
+						size="sm"
+						disabled={action.pending}
+						onClick={async () => {
+							const res = await action.run((ctx) =>
+								exportCanvasBoard({ mode: "decisions", decisionId: decision.id }, ctx),
+							);
+							if (res.kind === "done") {
+								onCanvasNotice(`決定比較ボード「${res.value.title}」を Canvas に生成しました。`);
+								side?.open(res.value.boardId as ThingId);
+							}
+						}}
+					>
+						Canvas で選択肢を比較
+					</Button>
+				)}
 			</div>
 		</li>
 	);

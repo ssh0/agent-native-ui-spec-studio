@@ -40,6 +40,7 @@ import {
 import { type Budget, thingMention } from "@earendil-works/pi-roam/v1/worker/mentions";
 import {
 	AuditPerspectiveSchema,
+	CanvasDiagramModeSchema,
 	CompareVersionsResultSchema,
 	CoverageReportSchema,
 	CreateProposalResultSchema,
@@ -47,6 +48,7 @@ import {
 	DecisionStatusSchema,
 	ElementDecisionSchema,
 	ElementReviewSchema,
+	ExportCanvasBoardResultSchema,
 	FindingStatusSchema,
 	FlowDiagramKindSchema,
 	MAX_YAML_SIZE,
@@ -57,6 +59,7 @@ import {
 	ReviewDecisionSchema,
 	ReviewStageSchema,
 	SPEC_SWITCHES,
+	SpecCanvasBoardSchema,
 	SpecDecisionSchema,
 	SpecDocStateSchema,
 	SpecFindingInputSchema,
@@ -82,7 +85,7 @@ const SPEC_NAMESPACE = {
 
 // Kept under code mode's 400-character namespace instruction limit.
 const SPEC_INSTRUCTIONS =
-	"Use make then open. Run coverage + findings/decisions to audit gaps (exceptions, user, ops, legal) and propose choices; ask people via pi__things__workspace__ask. Draft 2.0 via proposal_preview + bootstrap, changes via proposal_preview + proposal_create. Canonical edits, approvals, and final decisions are human-only.";
+	"Use make+open. Audit via coverage, findings, decisions, and canvas (visual overview/compare); ask people with pi__things__workspace__ask. Draft 2.0 with proposal_preview+bootstrap; changes with proposal_preview+proposal_create. Canonical edits, approvals, and final decisions are human-only.";
 
 const ENCODER = new TextEncoder();
 
@@ -158,6 +161,7 @@ function buildTools(session: SessionId) {
 		reviewTool(),
 		findingsTool(),
 		decisionsTool(),
+		canvasTool(),
 	];
 }
 
@@ -541,6 +545,39 @@ function decisionsTool() {
 							targetKeys: args.targetKeys ?? ["spec:root"],
 							sourceRef: args.sourceRef,
 							relatedFindingIds: args.relatedFindingIds,
+						},
+						ctx,
+					);
+				}, context),
+			),
+	});
+}
+
+function canvasTool() {
+	return defineTool({
+		name: agentTool(SpecKind.name, "canvas"),
+		description: `Lists exported Canvas boards (\`action: "list"\`) or creates a collaborative \`pi.canvas\` board (\`action: "export"\`, \`mode: "overview" | "decisions"\`) for visual review and option comparison (${SPEC_FROM}).`,
+		parameters: obj({
+			spec: SpecId,
+			action: oneOf("list", "export"),
+			mode: opt(CanvasDiagramModeSchema),
+			decisionId: opt(str({ max: 200 })),
+			title: opt(str({ max: 200 })),
+		}),
+		structuredOutputSchema: union([obj({ canvasBoards: arr(SpecCanvasBoardSchema) }), ExportCanvasBoardResultSchema]),
+		execute: async (args, _api, context) =>
+			answered(
+				await chord(async (ctx) => {
+					if (args.action === "list") {
+						const ref = await getThingWith(SpecKind, args.spec, "read", ctx);
+						return { canvasBoards: ref.canvasBoards.value };
+					}
+					const ref = await getThingWith(SpecKind, args.spec, "propose", ctx);
+					return ref.exportCanvasBoard(
+						{
+							mode: args.mode ?? "overview",
+							decisionId: args.decisionId,
+							title: args.title,
 						},
 						ctx,
 					);

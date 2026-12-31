@@ -26,7 +26,7 @@ import { switchesValue, toolSwitches } from "@earendil-works/pi-roam/v1/harness"
 import { callerKey, openNodeSqliteDatabase, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { ids, type KindServer, kindServer, within } from "@earendil-works/pi-roam/v1/testing";
 import { type ExpandAt, MentionExpanders } from "@earendil-works/pi-roam/v1/worker/mentions";
-import { SPEC_SWITCHES_V1, SpecKind } from "../contract.ts";
+import { SPEC_SWITCHES_V1, SPEC_SWITCHES_V2, SPEC_SWITCHES_V3, SpecKind } from "../contract.ts";
 import { uiSpecPlugin } from "../plugin.ts";
 import specServer, { SpecSwitches } from "../server.ts";
 import { DEFAULT_SPEC_YAML } from "../shared/default-spec.ts";
@@ -52,6 +52,8 @@ it("grants Viewer read-only access and hides write/propose/review/audit methods"
 		assert.equal(ref.reportFindings, undefined);
 		assert.equal(ref.proposeDecision, undefined);
 		assert.equal(ref.requestAudit, undefined);
+		assert.equal(ref.requestContextMining, undefined);
+		assert.equal(ref.exportCanvasBoard, undefined);
 		assert.equal(ref.decideTopic, undefined);
 		assert.equal(ref.updateYaml, undefined);
 		assert.equal(ref.decideProposal, undefined);
@@ -155,7 +157,7 @@ it("manages findings deduplication, decision proposals, human-only finalization,
 	});
 });
 
-it("migrates SpecSwitches thingValue cleanly from version 1 to version 2", async () => {
+it("migrates SpecSwitches thingValue cleanly from version 1 to version 4", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "ui-spec-mig-"));
 	const dbPath = join(dir, "store.db");
 	try {
@@ -380,4 +382,173 @@ it("expands @-mentioned specs within the session, includes decided topics, and m
 		assert.ok(result.content[0].text.includes("[決定済み] ログ保持期間: 操作ログは3年間保持する"));
 	}
 	assert.deepEqual(await expand(elsewhere), { kind: "unavailable" });
+});
+
+it("migrates SpecSwitches thingValue cleanly from version 2 and 3 (dropping drift) to version 4", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "ui-spec-switch-mig-v2-"));
+	const dbPath = join(dir, "switches-v2.sqlite");
+	try {
+		const V2ToolsKind = uiSpecPlugin.thing("tools", toolSwitches(SPEC_SWITCHES_V2, "UI Spec tools"));
+		const toolsId = ids.thing("t2", V2ToolsKind);
+		const v2Spec = switchesValue(SPEC_SWITCHES_V2);
+		const V2Switches = uiSpecPlugin.thingValue(V2ToolsKind, "switches", {
+			...v2Spec,
+			version: 2,
+		});
+		const v2Facet = defineFacet((host) => {
+			thingServer(host, V2ToolsKind, {
+				values: [V2Switches],
+				implement: () => ({
+					disabled: () => {
+						throw new Error("unused");
+					},
+					switchTool: async () => [],
+				}),
+			});
+		});
+		const store1 = await openStore(sqliteBackend(await openNodeSqliteDatabase(dbPath)), context);
+		const host1 = createHost<PiRoamPrincipal>({
+			address: Server(),
+			principal: { kind: "server" },
+			principalKey: callerKey,
+			store: store1,
+			onError: (err) => assert.fail(err.kind),
+		});
+		try {
+			await host1.load([{ name: "v2-test", facet: v2Facet }], context);
+			await host1.root((ctx) => V2Switches.start(toolsId, ["findings", "decisions"], ctx), context);
+		} finally {
+			await host1.close(context);
+			await store1.close(context);
+		}
+
+		const store2 = await openStore(sqliteBackend(await openNodeSqliteDatabase(dbPath)), context);
+		const host2 = createHost<PiRoamPrincipal>({
+			address: Server(),
+			principal: { kind: "server" },
+			principalKey: callerKey,
+			store: store2,
+			onError: (err) => assert.fail(err.kind),
+		});
+		try {
+			const Reader = uiSpecPlugin.local("switches-reader-v4", {
+				version: 1,
+				params: {},
+				members: { read: method(obj({}), arr(str())) },
+			});
+			const v4Facet = defineFacet((host) => {
+				const owner = SpecSwitches["~owner"];
+				host.serve(owner.Store, (_params, self) => {
+					const docs = self.document(owner.Values);
+					return { values: docs, start: async () => null, retire: async () => null };
+				});
+				host.serve(Reader, (_params, self) => {
+					const val = self.get(owner.Store, {}).values.at(toolsId);
+					return {
+						read: async (_args, ctx) => {
+							const loaded = await until(val, (v) => v !== undefined, within("migrated v4 switches", ctx));
+							return loaded.value as string[];
+						},
+					};
+				});
+			});
+			await host2.load([{ name: "v4-test", facet: v4Facet }], context);
+			const readBack = await host2.root(async (ctx) => {
+				const reader = await ctx.get(Reader, {});
+				return reader.read({}, ctx);
+			}, context);
+			assert.deepEqual(readBack, ["findings", "decisions"]);
+		} finally {
+			await host2.close(context);
+			await store2.close(context);
+		}
+
+		// Also verify v3 -> v4 drops removed `drift` switch while keeping `canvas` & `decisions`.
+		const dbPath3 = join(dir, "switches-v3.sqlite");
+		const V3ToolsKind = uiSpecPlugin.thing("tools", toolSwitches(SPEC_SWITCHES_V3, "UI Spec tools"));
+		const toolsId3 = ids.thing("t3", V3ToolsKind);
+		const v3Spec = switchesValue(SPEC_SWITCHES_V3);
+		const V3Switches = uiSpecPlugin.thingValue(V3ToolsKind, "switches", { ...v3Spec, version: 3 });
+		const v3Facet = defineFacet((host) => {
+			thingServer(host, V3ToolsKind, {
+				values: [V3Switches],
+				implement: () => ({
+					disabled: () => {
+						throw new Error("unused");
+					},
+					switchTool: async () => [],
+				}),
+			});
+		});
+		const store3 = await openStore(sqliteBackend(await openNodeSqliteDatabase(dbPath3)), context);
+		const host3 = createHost<PiRoamPrincipal>({
+			address: Server(),
+			principal: { kind: "server" },
+			principalKey: callerKey,
+			store: store3,
+			onError: (err) => assert.fail(err.kind),
+		});
+		try {
+			await host3.load([{ name: "v3-test", facet: v3Facet }], context);
+			await host3.root((ctx) => V3Switches.start(toolsId3, ["drift", "canvas", "decisions"], ctx), context);
+		} finally {
+			await host3.close(context);
+			await store3.close(context);
+		}
+
+		const store4 = await openStore(sqliteBackend(await openNodeSqliteDatabase(dbPath3)), context);
+		const host4 = createHost<PiRoamPrincipal>({
+			address: Server(),
+			principal: { kind: "server" },
+			principalKey: callerKey,
+			store: store4,
+			onError: (err) => assert.fail(err.kind),
+		});
+		try {
+			const Reader = uiSpecPlugin.local("switches-reader-v3-to-v4", {
+				version: 1,
+				params: {},
+				members: { read: method(obj({}), arr(str())) },
+			});
+			const v4Facet = defineFacet((host) => {
+				const owner = SpecSwitches["~owner"];
+				host.serve(owner.Store, (_params, self) => {
+					const docs = self.document(owner.Values);
+					return { values: docs, start: async () => null, retire: async () => null };
+				});
+				host.serve(Reader, (_params, self) => {
+					const val = self.get(owner.Store, {}).values.at(toolsId3);
+					return {
+						read: async (_args, ctx) => {
+							const loaded = await until(val, (v) => v !== undefined, within("migrated v3->v4 switches", ctx));
+							return loaded.value as string[];
+						},
+					};
+				});
+			});
+			await host4.load([{ name: "v4-test", facet: v4Facet }], context);
+			const readBack = await host4.root(async (ctx) => {
+				const reader = await ctx.get(Reader, {});
+				return reader.read({}, ctx);
+			}, context);
+			assert.deepEqual(readBack, ["canvas", "decisions"]);
+		} finally {
+			await host4.close(context);
+			await store4.close(context);
+		}
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+it("falls back cleanly when searching past discussions without pi.search", async () => {
+	const editor = await k.person("SearchEditor");
+	const spec = await k.thingIn(k.pi, "Search Spec", { yaml: DEFAULT_SPEC_YAML });
+	await k.role(k.pi, spec, { kind: "person", person: editor.person }, "editor");
+
+	await k.holding(editor, k.pi, spec, async (ref, ctx) => {
+		const past = await ref.searchPastDiscussions!({ query: "タスク" }, ctx);
+		assert.equal(past.available, false);
+		assert.deepEqual(past.hits, []);
+	});
 });
